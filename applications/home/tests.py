@@ -3,7 +3,45 @@ from django.test import TestCase
 from django.urls import reverse
 from django.utils import timezone
 
-from applications.comunicaciones.models import Comunicacion, Historial, Responsable
+from applications.comunicaciones.models import Comunicacion, Consecutivo, Historial, Responsable
+
+
+class ConsecutivoConsultorTest(TestCase):
+    def setUp(self):
+        consultor = Group.objects.create(name="Consultor")
+        self.usuario = User.objects.create_user(
+            username="consultor1",
+            password="123456",
+            first_name="Ana",
+            last_name="Consultora",
+        )
+        self.usuario.groups.add(consultor)
+
+    def test_consultor_guarda_consecutivo(self):
+        self.client.force_login(self.usuario)
+
+        response = self.client.post(
+            reverse("home:consecutivo_consultor"),
+            {
+                "dirigido_a": "María Pérez",
+                "cargo_destinatario": "Directora",
+                "entidad_destinatario": "Entidad de prueba",
+                "asunto": "Asunto de prueba",
+                "referencia": "REF-001",
+                "copia": "copia@ejemplo.com",
+                "mensaje": "Contenido de prueba",
+                "prioridad": "ALTA",
+                "tipo": "SALIDA",
+                "enviar_correo": "NO",
+            },
+        )
+
+        self.assertRedirects(response, reverse("home:consulta_consecutivos"))
+        consecutivo = Consecutivo.objects.get()
+        self.assertEqual(consecutivo.usuario, self.usuario)
+        self.assertEqual(consecutivo.dirigido_a, "MarÃ­a PÃ©rez")
+        self.assertTrue(consecutivo.consecutivo.startswith("N.1.014-"))
+        self.assertIn("Contenido de prueba", consecutivo.observaciones)
 
 
 class RolDeComunicacionesTest(TestCase):

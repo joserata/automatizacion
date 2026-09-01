@@ -137,38 +137,42 @@ urlpatterns = [
     ),
 
     # ======================================================
-# CONSULTA DE CONSECUTIVOS
-# ======================================================
+    # CONSULTA DE CONSECUTIVOS
+    # ======================================================
 
-path(
+    path(
     "consecutivos/",
     views.consulta_consecutivos,
     name="consulta_consecutivos",
-),
+    ),
+    path(
+        "consecutivos/<int:consecutivo_id>/documento/",
+        views.ver_documento_consecutivo,
+        name="ver_documento_consecutivo",
+    ),
 
-# ======================================================
-# CONSECUTIVOS - ADMINISTRADOR
-# ======================================================
+    # ======================================================
+    # CONSECUTIVOS - ADMINISTRADOR
+    # ======================================================
 
-path(
+    path(
     "consecutivos/admin/",
     views.consecutivos_admin,
     name="consecutivos_admin",
-),
-# ======================================================
-# RADICADOS
-# ======================================================
+    ),
+    # ======================================================
+    # RADICADOS
+    # ======================================================
 
-path(
+    path(
     "consolidado-radicados/",
     views.consolidado_radicados,
     name="consolidado_radicados",
-),
+    ),
 
-# ======================================================
-# EXPORTACIONES EXCEL
-# ======================================================
-
+    # ======================================================
+    # EXPORTACIONES EXCEL
+    # ======================================================
 path(
     "reportes/exportar-radicados/",
     views.exportar_radicados_excel,
@@ -180,13 +184,18 @@ path(
     views.exportar_consecutivos_excel,
     name="exportar_consecutivos_excel",
 ),
-# ======================================================
-# TABLERO DE CONTROL - CONSULTOR
-# ======================================================
-path(
+    # ======================================================
+    # TABLERO DE CONTROL - CONSULTOR
+    # ======================================================
+    path(
     "tablero-control/",
     views.tablero_control,
     name="tablero_control",
-),
+    ),
+    path(
+    "consecutivo-consultor/",
+    views.consecutivo_consultor,
+    name="consecutivo_consultor",
+    ),
 
 ]

@@ -2,7 +2,7 @@ from datetime import datetime
 
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
-from django.http import JsonResponse
+from django.http import FileResponse, Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 from django.views.decorators.http import require_POST
@@ -49,6 +49,7 @@ from django.utils import timezone
 
 from applications.comunicaciones.forms_consecutivo import ConsecutivoForm
 from applications.comunicaciones.models import Comunicacion
+from applications.comunicaciones.pdf_consecutivo import generar_pdf_consecutivo
 
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill, Alignment
@@ -862,6 +863,22 @@ def consulta_consecutivos(request):
     )
 
 
+@login_required
+def ver_documento_consecutivo(request, consecutivo_id):
+    filtro = {"pk": consecutivo_id}
+    if not request.user.is_superuser:
+        filtro["usuario"] = request.user
+    consecutivo = get_object_or_404(Consecutivo, **filtro)
+    if not consecutivo.documento:
+        raise Http404("Este consecutivo aún no tiene un documento generado.")
+    return FileResponse(
+        consecutivo.documento.open("rb"),
+        content_type="application/pdf",
+        as_attachment=False,
+        filename=f"{consecutivo.consecutivo}.pdf",
+    )
+
+
 # ==========================================================
 # CONSULTA DE CONSECUTIVOS - ADMINISTRADOR
 # ==========================================================
@@ -1325,3 +1342,141 @@ def tablero_control(request):
 # ---------------------------------------------------------
 # AVANCE DE PROYECTO-RPA JEAC  
 # --------------------------------------------------------
+
+@login_required
+@grupo_requerido("Consultor")
+def consecutivo_consultor(request):
+    if request.method == "GET":
+        anio = timezone.localdate().year
+        ultimo = (
+            Consecutivo.objects.filter(fecha__year=anio)
+            .order_by("-id")
+            .first()
+        )
+        ultimo_numero = 0
+        if ultimo and ultimo.consecutivo:
+            try:
+                ultimo_numero = int(ultimo.consecutivo.split("-")[1])
+            except (ValueError, IndexError):
+                pass
+
+        return render(
+            request,
+            "home/consecutivo_consultor.html",
+            {
+                "siguiente_consecutivo": (
+                    f"N.1.014-{ultimo_numero + 1:04d}-{str(anio)[2:]}"
+                ),
+                "elaboro": (
+                    request.user.get_full_name().strip()
+                    or request.user.username
+                ),
+            },
+        )
+
+    dirigido_a = request.POST.get("dirigido_a", "").strip()
+    asunto = request.POST.get("asunto", "").strip()
+    mensaje = request.POST.get("mensaje", "").strip()
+
+    if not dirigido_a or not asunto or not mensaje:
+        messages.error(
+            request,
+            "Dirigido a, asunto y contenido son obligatorios.",
+        )
+        return render(request, "home/consecutivo_consultor.html")
+    responsable = request.user.get_full_name().strip() or request.user.username
+    observaciones = "\n".join(
+        parte
+        for parte in (
+            f"Cargo destinatario: {request.POST.get('cargo_destinatario', '').strip()}",
+            f"Entidad destinatario: {request.POST.get('entidad_destinatario', '').strip()}",
+            f"Referencia: {request.POST.get('referencia', '').strip()}",
+            f"Copia: {request.POST.get('copia', '').strip()}",
+            f"Prioridad: {request.POST.get('prioridad', 'NORMAL')}",
+            f"Lugar de expedición: {request.POST.get('lugar_fecha', '').strip()}",
+            f"Firmante: {request.POST.get('nombre_firmante', '').strip()}",
+            f"Cargo firmante: {request.POST.get('cargo_firmante', '').strip()}",
+            f"Entidad o correo firmante: {request.POST.get('entidad_firmante', '').strip()}",
+            "",
+            "Mensaje:",
+            mensaje,
+        )
+        if parte is not None
+    )
+
+
+    datos_documento = {
+        "fecha": timezone.localdate().strftime("%d de %B de %Y"),
+        "lugar_fecha": request.POST.get("lugar_fecha", "").strip() or "Bogotá, D. C.",
+        "dirigido_a": dirigido_a,
+        "cargo_destinatario": request.POST.get("cargo_destinatario", "").strip(),
+        "entidad_destinatario": request.POST.get("entidad_destinatario", "").strip(),
+        "asunto": asunto,
+        "mensaje": mensaje,
+        "nombre_firmante": request.POST.get("nombre_firmante", "").strip(),
+        "cargo_firmante": request.POST.get("cargo_firmante", "").strip(),
+        "entidad_firmante": request.POST.get("entidad_firmante", "").strip(),
+    }
+    datos_formulario = {
+        "fecha": timezone.localdate().isoformat(),
+        "dirigido_a": dirigido_a,
+        "asunto": asunto,
+        "funcionario_responsable": responsable,
+        "caso_aranda": "",
+        "observaciones": observaciones,
+        "fecha_envio": "",
+        "tipo_archivo": "Comunicacion oficial de salida",
+        "ubicacion": "Pendiente de archivar",
+        "archivado": "NO",
+    }
+    form = ConsecutivoForm(datos_formulario)
+
+    if not form.is_valid():
+        messages.error(request, "No fue posible validar los datos del consecutivo.")
+        return render(request, "home/consecutivo_consultor.html")
+
+    try:
+        firma_x = min(1, max(0, float(request.POST.get("firma_x", 0.5))))
+        firma_y = min(1, max(0, float(request.POST.get("firma_y", 0.5))))
+    except (TypeError, ValueError):
+        firma_x = firma_y = 0.5
+
+    try:
+        with transaction.atomic():
+            ultimo = (
+                Consecutivo.objects.select_for_update()
+                .filter(fecha__year=timezone.localdate().year)
+                .order_by("-id")
+                .first()
+            )
+            ultimo_numero = 0
+            if ultimo and ultimo.consecutivo:
+                try:
+                    ultimo_numero = int(ultimo.consecutivo.split("-")[1])
+                except (ValueError, IndexError):
+                    pass
+
+            numero = (
+                f"N.1.014-{ultimo_numero + 1:04d}-"
+                f"{str(timezone.localdate().year)[2:]}"
+            )
+            consecutivo = form.save(commit=False)
+            consecutivo.consecutivo = numero
+            consecutivo.usuario = request.user
+            consecutivo.firma_x = firma_x
+            consecutivo.firma_y = firma_y
+            consecutivo.save()
+            generar_pdf_consecutivo(consecutivo, datos_documento)
+
+        messages.success(
+            request,
+            f"Consecutivo {numero} generado correctamente.",
+        )
+        return redirect("home:consulta_consecutivos")
+    except Exception as error:
+        messages.error(
+            request,
+            f"No fue posible generar el consecutivo: {error}",
+        )
+        return render(request, "home/consecutivo_consultor.html")
+

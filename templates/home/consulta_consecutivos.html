@@ -132,6 +132,7 @@
                             <th>Ubicación</th>
 
                             <th>Archivado</th>
+                            <th class="text-center">Documento firmado</th>
 
                         </tr>
 
@@ -211,6 +212,20 @@
 
                             </td>
 
+                            <td class="text-center">
+                                {% if consecutivo.documento %}
+                                    <a class="btn btn-sm btn-success"
+                                       href="{% url 'home:ver_documento_consecutivo' consecutivo.id %}"
+                                       target="_blank"
+                                       title="Abrir el PDF firmado para consultar o imprimir">
+                                        <i class="bi bi-patch-check-fill"></i>
+                                        Firmado
+                                    </a>
+                                {% else %}
+                                    <span class="text-muted small">Sin PDF</span>
+                                {% endif %}
+                            </td>
+
                         </tr>
 
                         {% empty %}
@@ -218,7 +233,7 @@
                         <tr>
 
                             <td
-                                colspan="10"
+                                colspan="11"
                                 class="text-center text-muted py-4"
                             >
 

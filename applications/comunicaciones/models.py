@@ -56,7 +56,6 @@ class Regla(models.Model):
     def __str__(self):
         return self.palabra
 
-
 class Comunicacion(models.Model):
 
     TIPO = (
@@ -249,7 +248,6 @@ class Comunicacion(models.Model):
             return "Delegado a responsable"
         return self.get_estado_display()
 
-
 class Adjunto(models.Model):
 
     comunicacion = models.ForeignKey(
@@ -276,7 +274,6 @@ class Adjunto(models.Model):
 
     def __str__(self):
         return self.nombre
-
 
 class Historial(models.Model):
 
@@ -382,6 +379,16 @@ class Consecutivo(models.Model):
         auto_now=True
     )
 
+    documento = models.FileField(
+        upload_to="consecutivos_pdf/%Y/%m/",
+        blank=True,
+        null=True,
+        verbose_name="Documento firmado",
+    )
+
+    firma_x = models.FloatField(default=0.5)
+    firma_y = models.FloatField(default=0.5)
+
     class Meta:
 
         verbose_name = "Consecutivo"
@@ -437,4 +444,4 @@ class Asignacion(models.Model):
         return (
             f"{self.comunicacion} - "
             f"{self.responsable}"
-        )  
+        )
