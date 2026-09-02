@@ -57,6 +57,7 @@ def _servicio_gmail():
     """
 
     try:
+        from google.auth.exceptions import RefreshError
         from google.auth.transport.requests import Request
         from google.oauth2.credentials import Credentials
         from google_auth_oauthlib.flow import InstalledAppFlow
@@ -101,9 +102,23 @@ def _servicio_gmail():
 
             credentials.refresh(Request())
 
-        except Exception:
+        except RefreshError as error:
 
-            credentials = None
+            # Google revoked or rejected the refresh token. Retrying it on
+            # every synchronization would only return ``invalid_grant``.
+            raise GmailSyncError(
+                "La autorizacion de Gmail ya no es valida. "
+                "Ejecute `python manage.py autorizar_gmail` y complete "
+                "la autorizacion en el navegador."
+            ) from error
+
+        except Exception as error:
+
+            raise GmailSyncError(
+                "No fue posible renovar la autorizacion de Gmail. "
+                "Ejecute `python manage.py autorizar_gmail` para "
+                "autorizar la cuenta nuevamente."
+            ) from error
 
     # ------------------------------------------------------
     # Solicitar autorización si no existe

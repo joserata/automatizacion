@@ -166,5 +166,7 @@ MEDIA_ROOT = BASE_DIR / "media"
 GMAIL_ACCOUNT = os.getenv("GMAIL_ACCOUNT", "js.caballero1@gmail.com").lower()
 GMAIL_CREDENTIALS_FILE = BASE_DIR / "config" / "google_client_secret.json"
 GMAIL_TOKEN_FILE = BASE_DIR / "config" / "google_token.json"
+GMAIL_AUTO_SYNC_ENABLED = os.getenv("GMAIL_AUTO_SYNC_ENABLED", "true").lower() == "true"
+GMAIL_AUTO_SYNC_INTERVAL = int(os.getenv("GMAIL_AUTO_SYNC_INTERVAL", "300"))
 LANGUAGE_CODE = "es-co"
 TIME_ZONE = "America/Bogota"

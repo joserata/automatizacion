@@ -7,3 +7,6 @@ class ComunicacionesConfig(AppConfig):
 
     def ready(self):
         from . import signals  # noqa: F401
+        from .gmail_scheduler import iniciar_sincronizacion_automatica
+
+        iniciar_sincronizacion_automatica()

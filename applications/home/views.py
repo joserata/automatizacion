@@ -7,6 +7,7 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 from django.views.decorators.http import require_POST
 from django.db import transaction
+from google.auth.exceptions import RefreshError
 from django.utils import timezone
 from django.db.models import Count, Prefetch
 from applications.comunicaciones.forms import (
@@ -283,6 +284,19 @@ def sincronizar_correo(request):
         messages.error(
             request,
             str(error),
+        )
+
+    except RefreshError:
+
+        # Safety net for refresh failures raised by the Google client outside
+        # the Gmail service wrapper.
+        messages.error(
+            request,
+            (
+                "La autorizacion de Gmail vencio o fue revocada. "
+                "Ejecute `python manage.py autorizar_gmail` y vuelva "
+                "a intentar la sincronizacion."
+            ),
         )
 
     else:
