@@ -143,3 +143,10 @@ class RolDeComunicacionesTest(TestCase):
         comunicaciones = list(response.context["comunicaciones"])
         self.assertEqual(len(comunicaciones), 1)
         self.assertEqual(comunicaciones[0].id, self.comunicacion_delegada.id)
+
+    def test_todos_los_roles_pueden_abrir_el_formulario_de_consecutivo(self):
+        for usuario in (self.admin_user, self.transaccion_user, self.operador_user):
+            with self.subTest(usuario=usuario.username):
+                self.client.force_login(usuario)
+                response = self.client.get(reverse("home:consecutivo_consultor"))
+                self.assertEqual(response.status_code, 200)

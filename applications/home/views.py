@@ -8,7 +8,7 @@ from django.utils import timezone
 from django.views.decorators.http import require_POST
 from django.db import transaction
 from django.utils import timezone
-from django.db.models import Count
+from django.db.models import Count, Prefetch
 from applications.comunicaciones.forms import (
     ReglaForm,
     ResponsableForm,
@@ -19,6 +19,7 @@ from applications.comunicaciones.forms_consecutivo import (
 from applications.comunicaciones.models import (
     Comunicacion,
     Consecutivo,
+    Alerta,
     Asignacion,
     Historial,
     Regla,
@@ -99,6 +100,18 @@ def consecutivos_admin(request):
 # ENTRADAS
 # ==========================================================
 
+def _con_alertas(comunicaciones):
+    """Carga la alerta más próxima de cada comunicación para la bandeja."""
+    return comunicaciones.prefetch_related(
+        Prefetch(
+            "alertas",
+            queryset=Alerta.objects.select_related("regla").order_by(
+                "fecha_vencimiento", "regla__prioridad"
+            ),
+            to_attr="alertas_bandeja",
+        )
+    )
+
 @login_required
 def entrada(request):
 
@@ -164,6 +177,8 @@ def entrada(request):
     else:
 
         comunicaciones = comunicaciones.none()
+
+    comunicaciones = _con_alertas(comunicaciones)
 
     responsables = (
         Responsable.objects
@@ -670,6 +685,7 @@ def entrada_tran(request):
         )
         .order_by("-fecha")
     )
+    comunicaciones = _con_alertas(comunicaciones)
 
     responsables = (
         Responsable.objects
@@ -1344,7 +1360,6 @@ def tablero_control(request):
 # --------------------------------------------------------
 
 @login_required
-@grupo_requerido("Consultor")
 def consecutivo_consultor(request):
     if request.method == "GET":
         anio = timezone.localdate().year

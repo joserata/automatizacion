@@ -1,4 +1,5 @@
 from django.urls import path
+from django.views.generic import RedirectView
 from . import views
 
 app_name = "home"
@@ -132,7 +133,7 @@ urlpatterns = [
 
     path(
         "consecutivos/nuevo/",
-        views.nuevo_consecutivo,
+        RedirectView.as_view(pattern_name="home:consecutivo_consultor", permanent=False),
         name="consecutivo_nuevo",
     ),
 

@@ -89,6 +89,8 @@
 
             <th>Asunto</th>
 
+            <th class="text-center">Alerta</th>
+
             <th class="text-center">
                 Adjuntos
             </th>
@@ -184,6 +186,34 @@
 
             {{ correo.asunto|default:"(Sin asunto)" }}
 
+        </td>
+
+        <td class="text-center">
+            {% with alerta=correo.alertas_bandeja.0 %}
+                {% if alerta %}
+                    {% if alerta.color_semaforo == "ROJO" %}
+                        <span class="badge text-bg-danger" title="Vence: {{ alerta.fecha_vencimiento|date:'d/m/Y' }}">
+                            <i class="bi bi-exclamation-octagon-fill"></i>
+                            {% if alerta.dias_restantes < 0 %}Vencida{% else %}Vence hoy{% endif %}
+                        </span>
+                    {% elif alerta.color_semaforo == "AMARILLO" %}
+                        <span class="badge text-bg-warning" title="Vence: {{ alerta.fecha_vencimiento|date:'d/m/Y' }}">
+                            <i class="bi bi-exclamation-triangle-fill"></i>
+                            {{ alerta.dias_restantes }} día{{ alerta.dias_restantes|pluralize }}
+                        </span>
+                    {% elif alerta.color_semaforo == "VERDE" %}
+                        <span class="badge text-bg-success" title="Vence: {{ alerta.fecha_vencimiento|date:'d/m/Y' }}">
+                            <i class="bi bi-check-circle-fill"></i>
+                            {{ alerta.dias_restantes }} día{{ alerta.dias_restantes|pluralize }}
+                        </span>
+                    {% else %}
+                        <span class="badge text-bg-secondary">{{ alerta.get_estado_display }}</span>
+                    {% endif %}
+                    <small class="d-block text-muted mt-1">{{ alerta.regla.nombre }}</small>
+                {% else %}
+                    <span class="text-muted">—</span>
+                {% endif %}
+            {% endwith %}
         </td>
 
 
@@ -347,7 +377,7 @@
     <tr>
 
         <td
-            colspan="9"
+            colspan="10"
             class="text-center py-4"
         >
 

@@ -1,6 +1,7 @@
 from django.db import models
 from django.contrib.auth.models import User
-from datetime import datetime
+from datetime import datetime, timedelta
+from django.utils import timezone
 
 class Responsable(models.Model):
 
@@ -55,6 +56,89 @@ class Regla(models.Model):
 
     def __str__(self):
         return self.palabra
+
+
+class ReglaAlerta(models.Model):
+    """Criterio configurable para identificar comunicaciones con plazo legal."""
+
+    nombre = models.CharField(max_length=150, unique=True)
+    palabras_clave = models.TextField(
+        help_text="Separe las expresiones que deben coincidir en el asunto con comas."
+    )
+    plazo_dias = models.PositiveIntegerField(
+        help_text="Plazo en días calendario contado desde la recepción."
+    )
+    dias_alerta = models.PositiveIntegerField(
+        default=3,
+        help_text="Días restantes a partir de los cuales el semáforo se muestra amarillo.",
+    )
+    activa = models.BooleanField(default=True)
+    prioridad = models.PositiveSmallIntegerField(
+        default=100,
+        help_text="Una regla con menor número tiene precedencia si hay varias coincidencias.",
+    )
+
+    class Meta:
+        verbose_name = "Regla de alerta"
+        verbose_name_plural = "Reglas de alertas"
+        ordering = ["prioridad", "nombre"]
+
+    def __str__(self):
+        return self.nombre
+
+
+class Alerta(models.Model):
+    ESTADO = (
+        ("ACTIVA", "Activa"),
+        ("ATENDIDA", "Atendida"),
+        ("CANCELADA", "Cancelada"),
+    )
+    COLOR = (
+        ("VERDE", "Verde"),
+        ("AMARILLO", "Amarillo"),
+        ("ROJO", "Rojo"),
+        ("GRIS", "Gris"),
+    )
+
+    comunicacion = models.ForeignKey(
+        "Comunicacion", on_delete=models.CASCADE, related_name="alertas"
+    )
+    regla = models.ForeignKey(
+        ReglaAlerta, on_delete=models.PROTECT, related_name="alertas"
+    )
+    fecha_vencimiento = models.DateField(db_index=True)
+    estado = models.CharField(max_length=10, choices=ESTADO, default="ACTIVA", db_index=True)
+    observaciones = models.TextField(blank=True)
+    fecha_creacion = models.DateTimeField(auto_now_add=True)
+    fecha_actualizacion = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "Alerta"
+        verbose_name_plural = "Alertas"
+        ordering = ["fecha_vencimiento", "-id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["comunicacion", "regla"], name="alerta_unica_por_regla_y_comunicacion"
+            )
+        ]
+
+    def __str__(self):
+        return f"{self.regla.nombre}: {self.comunicacion}"
+
+    @property
+    def dias_restantes(self):
+        return (self.fecha_vencimiento - timezone.localdate()).days
+
+    @property
+    def color_semaforo(self):
+        """Color calculado al consultar la alerta, por lo que nunca queda desactualizado."""
+        if self.estado != "ACTIVA":
+            return "GRIS"
+        if self.dias_restantes <= 0:
+            return "ROJO"
+        if self.dias_restantes <= self.regla.dias_alerta:
+            return "AMARILLO"
+        return "VERDE"
 
 class Comunicacion(models.Model):
 
