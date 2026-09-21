@@ -30,12 +30,18 @@
 
     </div>
 
+    {% if not es_consultor %}
+        <div class="alert alert-info">
+            Este documento se guardará como <strong>borrador</strong>. Solo un usuario del grupo Consultor puede firmarlo y autorizar la respuesta.
+        </div>
+    {% endif %}
 
     <form method="POST"
           action="{% url 'home:consecutivo_consultor' %}"
           id="formConsecutivo">
 
         {% csrf_token %}
+        <input type="hidden" name="entrada_id" value="{{ entrada_id|default:'' }}">
         <input type="hidden" name="firma_x" id="firmaX" value="0.5">
         <input type="hidden" name="firma_y" id="firmaY" value="0.5">
 
@@ -269,6 +275,37 @@
             </div>
 
         </div>
+
+
+        {% if entrada %}
+        <!-- OBSERVACIONES DE LA ENTRADA -->
+        <div class="container border-0 mb-4">
+            <div class="card-header bg-white border-0 pt-4 px-4">
+                <h5 class="fw-bold mb-1">Observaciones de la entrada</h5>
+                <p class="text-muted small mb-0">
+                    Seleccione una o varias observaciones para asociarlas al consecutivo.
+                </p>
+            </div>
+            <div class="card-body px-4">
+                {% for observacion in observaciones_disponibles %}
+                    <div class="form-check border rounded p-3 mb-2">
+                        <input class="form-check-input" type="checkbox"
+                               name="observacion_ids" value="{{ observacion.id }}"
+                               id="observacion{{ observacion.id }}">
+                        <label class="form-check-label w-100" for="observacion{{ observacion.id }}">
+                            <span class="d-block">{{ observacion.texto }}</span>
+                            <small class="text-muted">
+                                {{ observacion.fecha_creacion|date:"d/m/Y H:i" }}
+                                {% if observacion.usuario %} · {{ observacion.usuario.get_full_name|default:observacion.usuario.username }}{% endif %}
+                            </small>
+                        </label>
+                    </div>
+                {% empty %}
+                    <p class="text-muted mb-0">No hay observaciones pendientes por asociar a esta entrada.</p>
+                {% endfor %}
+            </div>
+        </div>
+        {% endif %}
 
 
         <!-- OPCIONES -->
@@ -758,6 +795,7 @@ function previsualizarOficio() {
 
         <div class="doc-signature">
             Cordialmente,
+            {% if es_consultor %}
             <div class="doc-signature-space" id="signatureZone">
                 <span class="signature-hint">Arrastre la firma para ubicarla</span>
                 <img id="signatureImage"
@@ -765,6 +803,11 @@ function previsualizarOficio() {
                      src="{% static 'images/firma.jpg' %}"
                      alt="Firma">
             </div>
+            {% else %}
+            <div class="doc-signature-space">
+                <span class="signature-hint">Pendiente de firma y autorización del Consultor</span>
+            </div>
+            {% endif %}
             <strong>${escaparHtml(valor("nombre_firmante") || "Nombres y apellidos")}</strong><br>
             ${escaparHtml(valor("cargo_firmante") || "Cargo o trabajo")}<br>
             ${escaparHtml(valor("entidad_firmante") || "Lugar, entidad o correo")}

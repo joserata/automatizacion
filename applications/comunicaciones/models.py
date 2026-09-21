@@ -68,7 +68,7 @@ class ReglaAlerta(models.Model):
     plazo_dias = models.PositiveIntegerField(
         help_text="Plazo en días calendario contado desde la recepción."
     )
-    dias_alerta = models.PositiveIntegerField(
+    dias_prta = models.PositiveIntegerField(
         default=3,
         help_text="Días restantes a partir de los cuales el semáforo se muestra amarillo.",
     )
@@ -386,7 +386,59 @@ class Historial(models.Model):
     def __str__(self):
         return self.accion
 
+
+class ComunicacionObservacion(models.Model):
+    ESTADOS = (
+        ("ABIERTA", "Abierta"),
+        ("CERRADA", "Cerrada"),
+    )
+    comunicacion = models.ForeignKey(
+        Comunicacion,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="observaciones_registro",
+    )
+    consecutivo = models.ForeignKey(
+        "Consecutivo",
+        on_delete=models.CASCADE,
+        related_name="observaciones_registro",
+        null=True,
+        blank=True,
+    )
+    usuario = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="comunicaciones_observaciones",
+    )
+    texto = models.TextField(blank=True)
+    estado = models.CharField(max_length=10, choices=ESTADOS, default="ABIERTA")
+    cerrada_por = models.ForeignKey(
+        User, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name="observaciones_cerradas",
+    )
+    fecha_cierre = models.DateTimeField(null=True, blank=True)
+    fecha_creacion = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "comunicaciones_observaciones"
+        verbose_name = "Observación de comunicación"
+        verbose_name_plural = "Observaciones de comunicaciones"
+        ordering = ["-fecha_creacion"]
+
+    def __str__(self):
+        return f"Observación de {self.consecutivo or self.comunicacion}"
+
+
 class Consecutivo(models.Model):
+
+    ESTADOS_FLUJO = (
+        ("BORRADOR", "Borrador"),
+        ("EN_TRAMITE", "En trámite"),
+        ("AUTORIZADO", "Autorizado y firmado"),
+    )
 
     ARCHIVADO = (
         ("SI", "SI"),
@@ -398,6 +450,15 @@ class Consecutivo(models.Model):
     unique=True,
     editable=False,
     verbose_name="Consecutivo"
+    )
+
+    comunicacion = models.ForeignKey(
+        Comunicacion,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="consecutivos_relacionados",
+        verbose_name="Entrada asociada",
     )
 
     fecha = models.DateField(
@@ -472,6 +533,14 @@ class Consecutivo(models.Model):
 
     firma_x = models.FloatField(default=0.5)
     firma_y = models.FloatField(default=0.5)
+    estado_flujo = models.CharField(
+        max_length=15, choices=ESTADOS_FLUJO, default="BORRADOR",
+    )
+    firmado_por = models.ForeignKey(
+        User, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name="consecutivos_firmados",
+    )
+    fecha_firma = models.DateTimeField(null=True, blank=True)
 
     class Meta:
 

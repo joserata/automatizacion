@@ -147,6 +147,21 @@ urlpatterns = [
     name="consulta_consecutivos",
     ),
     path(
+        "consecutivos/<int:consecutivo_id>/observaciones/",
+        views.crear_observaciones_consecutivo,
+        name="crear_observaciones_consecutivo",
+    ),
+    path(
+        "consecutivos/<int:consecutivo_id>/cerrar-observaciones/",
+        views.cerrar_observaciones_consecutivo,
+        name="cerrar_observaciones_consecutivo",
+    ),
+    path(
+        "consecutivos/<int:consecutivo_id>/firmar/",
+        views.firmar_consecutivo,
+        name="firmar_consecutivo",
+    ),
+    path(
         "consecutivos/<int:consecutivo_id>/documento/",
         views.ver_documento_consecutivo,
         name="ver_documento_consecutivo",

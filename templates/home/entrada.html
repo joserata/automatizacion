@@ -78,6 +78,7 @@
             <th>Estado</th>
 
             <th>Delegado a</th>
+            <th class="text-center">Respuesta</th>
 
         </tr>
 
@@ -241,6 +242,13 @@
 </select>
 
 </td>
+
+    <td class="text-center">
+        <a href="{% url 'home:consecutivo_consultor' %}?entrada_id={{ correo.id }}" class="btn btn-sm btn-success" title="Crear respuesta con consecutivo">
+            <i class="bi bi-plus-circle"></i>
+            Crear consecutivo
+        </a>
+    </td>
 
 </tr>
 

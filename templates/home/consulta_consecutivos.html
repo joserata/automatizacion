@@ -115,6 +115,8 @@
 
                             <th>Consecutivo</th>
 
+                            <th>Entrada relacionada</th>
+
                             <th>Fecha</th>
 
                             <th>Dirigido a</th>
@@ -127,6 +129,7 @@
 
                             <th>Fecha envío</th>
 
+                            <th>Observaciones</th>
                             <th>Tipo archivo / TRD</th>
 
                             <th>Ubicación</th>
@@ -150,6 +153,15 @@
                                     {{ consecutivo.consecutivo }}
                                 </strong>
 
+                            </td>
+
+                            <td>
+                                {% if consecutivo.comunicacion %}
+                                    <strong>{{ consecutivo.comunicacion.radicado|default:"Sin radicado" }}</strong>
+                                    <span class="d-block small">{{ consecutivo.comunicacion.asunto }}</span>
+                                {% else %}
+                                    <span class="text-muted">No asociada</span>
+                                {% endif %}
                             </td>
 
                             <td>
@@ -184,6 +196,53 @@
 
                                 {% endif %}
 
+                            </td>
+
+                            <td>
+                                {% if consecutivo.estado_flujo == "EN_TRAMITE" %}
+                                    <button type="button" class="btn btn-sm btn-warning mb-2" disabled>
+                                        <i class="bi bi-hourglass-split"></i> En trámite
+                                    </button>
+                                    {% if es_consultor %}
+                                        <form method="post" action="{% url 'home:cerrar_observaciones_consecutivo' consecutivo.id %}">
+                                            {% csrf_token %}
+                                            <button type="submit" class="btn btn-sm btn-outline-success mb-2">
+                                                Cerrar observaciones
+                                            </button>
+                                        </form>
+                                    {% endif %}
+                                {% elif es_consultor and consecutivo.estado_flujo != "AUTORIZADO" %}
+                                <button type="button"
+                                        class="btn btn-sm btn-outline-primary mb-2"
+                                        data-bs-toggle="modal"
+                                        data-bs-target="#modalObservaciones"
+                                        data-url="{% url 'home:crear_observaciones_consecutivo' consecutivo.id %}"
+                                        data-consecutivo="{{ consecutivo.consecutivo }}">
+                                    <i class="bi bi-chat-left-text"></i>
+                                    Observaciones
+                                </button>
+                                    {% if consecutivo.estado_flujo == "BORRADOR" %}
+                                        <form method="post" action="{% url 'home:firmar_consecutivo' consecutivo.id %}">
+                                            {% csrf_token %}
+                                            <button type="submit" class="btn btn-sm btn-success mb-2">
+                                                <i class="bi bi-pen-fill"></i> Firmar y autorizar
+                                            </button>
+                                        </form>
+                                    {% endif %}
+                                {% else %}
+                                    <span class="badge bg-secondary mb-2">{{ consecutivo.get_estado_flujo_display }}</span>
+                                {% endif %}
+                                {% for observacion in consecutivo.observaciones_asociadas %}
+                                    <div class="small border-bottom pb-1 mb-1">
+                                        {{ observacion.texto }}
+                                        <span class="d-block text-muted">
+                                            {{ observacion.fecha_creacion|date:"d/m/Y H:i" }}
+                                            {% if observacion.usuario %}· {{ observacion.usuario.username }}{% endif %}
+                                        </span>
+                                    </div>
+                                {% empty %}
+                                    <span class="text-muted">Sin observaciones</span>
+                                {% endfor %}
                             </td>
 
                             <td>
@@ -233,7 +292,7 @@
                         <tr>
 
                             <td
-                                colspan="11"
+                                colspan="13"
                                 class="text-center text-muted py-4"
                             >
 
@@ -255,6 +314,38 @@
 
     </div>
 
+</div>
+
+<!-- Modal compartida para agregar una o varias observaciones. -->
+<div class="modal fade" id="modalObservaciones" tabindex="-1"
+     aria-labelledby="tituloModalObservaciones" aria-hidden="true">
+    <div class="modal-dialog modal-lg modal-dialog-scrollable">
+        <form method="post" id="formObservaciones">
+            {% csrf_token %}
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title" id="tituloModalObservaciones">Observaciones</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Cerrar"></button>
+                </div>
+                <div class="modal-body">
+                    <p class="text-muted small">Agregue una o varias observaciones. Todas quedarán asociadas a este consecutivo.</p>
+                    <div id="listaObservaciones">
+                        <div class="mb-3 observacion-item">
+                            <label class="form-label">Observación</label>
+                            <textarea name="observaciones" class="form-control" rows="3" required></textarea>
+                        </div>
+                    </div>
+                    <button type="button" class="btn btn-outline-secondary btn-sm" id="agregarObservacion">
+                        <i class="bi bi-plus-lg"></i> Agregar otra observación
+                    </button>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancelar</button>
+                    <button type="submit" class="btn btn-primary">Guardar observaciones</button>
+                </div>
+            </div>
+        </form>
+    </div>
 </div>
 
 
@@ -324,6 +415,35 @@ document.addEventListener("DOMContentLoaded", function () {
 
     });
 
+});
+
+const modalObservaciones = document.getElementById("modalObservaciones");
+const formObservaciones = document.getElementById("formObservaciones");
+const listaObservaciones = document.getElementById("listaObservaciones");
+
+modalObservaciones.addEventListener("show.bs.modal", function (event) {
+    const boton = event.relatedTarget;
+    formObservaciones.action = boton.dataset.url;
+    document.getElementById("tituloModalObservaciones").textContent =
+        `Observaciones — ${boton.dataset.consecutivo}`;
+    listaObservaciones.innerHTML = `
+        <div class="mb-3 observacion-item">
+            <label class="form-label">Observación</label>
+            <textarea name="observaciones" class="form-control" rows="3" required></textarea>
+        </div>`;
+});
+
+document.getElementById("agregarObservacion").addEventListener("click", function () {
+    const item = document.createElement("div");
+    item.className = "mb-3 observacion-item";
+    item.innerHTML = `
+        <div class="d-flex justify-content-between align-items-center mb-1">
+            <label class="form-label mb-0">Observación adicional</label>
+            <button type="button" class="btn btn-link btn-sm text-danger p-0">Eliminar</button>
+        </div>
+        <textarea name="observaciones" class="form-control" rows="3" required></textarea>`;
+    item.querySelector("button").addEventListener("click", () => item.remove());
+    listaObservaciones.appendChild(item);
 });
 
 </script>

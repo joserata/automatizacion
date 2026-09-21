@@ -25,6 +25,7 @@ from applications.comunicaciones.models import (
     Historial,
     Regla,
     Responsable,
+    ComunicacionObservacion,
 )
 from applications.comunicaciones.services import (
     GmailSyncError,
@@ -875,11 +876,24 @@ from django.core.exceptions import PermissionDenied
 
 @login_required
 def consulta_consecutivos(request):
+    es_consultor = request.user.is_superuser or request.user.groups.filter(
+        name="Consultor"
+    ).exists()
 
     consecutivos = (
         Consecutivo.objects
-        .filter(usuario=request.user)
-        .select_related("usuario")
+        .filter(usuario=request.user) if not es_consultor else Consecutivo.objects
+    )
+    consecutivos = (
+        consecutivos
+        .select_related("usuario", "comunicacion")
+        .prefetch_related(
+            Prefetch(
+                "observaciones_registro",
+                queryset=ComunicacionObservacion.objects.select_related("usuario"),
+                to_attr="observaciones_asociadas",
+            )
+        )
         .order_by("-fecha_creacion", "-id")
     )
 
@@ -889,8 +903,109 @@ def consulta_consecutivos(request):
         {
             "consecutivos": consecutivos,
             "usuario_actual": request.user,
+            "es_consultor": es_consultor,
         },
     )
+
+
+@login_required
+@require_POST
+def crear_observaciones_consecutivo(request, consecutivo_id):
+    """Crea una o varias observaciones desde la consulta del consecutivo."""
+    es_consultor = request.user.is_superuser or request.user.groups.filter(
+        name="Consultor"
+    ).exists()
+    if not es_consultor:
+        raise PermissionDenied("Solo el Consultor puede registrar observaciones.")
+    filtro = {"pk": consecutivo_id}
+    consecutivo = get_object_or_404(Consecutivo, **filtro)
+
+    if consecutivo.estado_flujo == "AUTORIZADO":
+        messages.error(request, "El consecutivo ya fue firmado; no admite nuevas observaciones.")
+        return redirect("home:consulta_consecutivos")
+
+    textos = [
+        texto.strip()
+        for texto in request.POST.getlist("observaciones")
+        if texto.strip()
+    ]
+    if not textos:
+        messages.error(request, "Debe registrar al menos una observación.")
+        return redirect("home:consulta_consecutivos")
+
+    with transaction.atomic():
+        ComunicacionObservacion.objects.bulk_create([
+            ComunicacionObservacion(
+                comunicacion=consecutivo.comunicacion,
+                consecutivo=consecutivo,
+                usuario=request.user,
+                texto=texto,
+            )
+            for texto in textos
+        ])
+        consecutivo.estado_flujo = "EN_TRAMITE"
+        consecutivo.save(update_fields=["estado_flujo", "fecha_actualizacion"])
+
+    cantidad = len(textos)
+    messages.success(
+        request,
+        f"Se asociaron {cantidad} observación(es) al consecutivo {consecutivo.consecutivo}.",
+    )
+    return redirect("home:consulta_consecutivos")
+
+
+@login_required
+@require_POST
+def cerrar_observaciones_consecutivo(request, consecutivo_id):
+    if not (request.user.is_superuser or request.user.groups.filter(name="Consultor").exists()):
+        raise PermissionDenied("Solo el Consultor puede cerrar observaciones.")
+    consecutivo = get_object_or_404(Consecutivo, pk=consecutivo_id)
+    cerradas = consecutivo.observaciones_registro.filter(estado="ABIERTA").update(
+        estado="CERRADA", cerrada_por=request.user, fecha_cierre=timezone.now(),
+    )
+    if cerradas:
+        consecutivo.estado_flujo = "BORRADOR"
+        consecutivo.save(update_fields=["estado_flujo", "fecha_actualizacion"])
+        messages.success(request, "Observaciones cerradas. El borrador está listo para firma.")
+    return redirect("home:consulta_consecutivos")
+
+
+@login_required
+@require_POST
+def firmar_consecutivo(request, consecutivo_id):
+    if not (request.user.is_superuser or request.user.groups.filter(name="Consultor").exists()):
+        raise PermissionDenied("Solo el Consultor puede firmar y autorizar consecutivos.")
+    with transaction.atomic():
+        consecutivo = get_object_or_404(
+            Consecutivo.objects.select_for_update(), pk=consecutivo_id,
+        )
+        if consecutivo.observaciones_registro.filter(estado="ABIERTA").exists():
+            messages.error(request, "No puede firmar mientras existan observaciones abiertas.")
+            return redirect("home:consulta_consecutivos")
+        if consecutivo.estado_flujo == "AUTORIZADO":
+            messages.info(request, "El consecutivo ya fue autorizado.")
+            return redirect("home:consulta_consecutivos")
+
+        consecutivo.estado_flujo = "AUTORIZADO"
+        consecutivo.firmado_por = request.user
+        consecutivo.fecha_firma = timezone.now()
+        consecutivo.save(update_fields=["estado_flujo", "firmado_por", "fecha_firma", "fecha_actualizacion"])
+
+        mensaje = consecutivo.observaciones.partition("Mensaje:\n")[2] or consecutivo.asunto
+        generar_pdf_consecutivo(consecutivo, {
+            "fecha": consecutivo.fecha.strftime("%d de %B de %Y"),
+            "lugar_fecha": "Bogotá, D. C.",
+            "dirigido_a": consecutivo.dirigido_a,
+            "cargo_destinatario": "",
+            "entidad_destinatario": "",
+            "asunto": consecutivo.asunto,
+            "mensaje": mensaje,
+            "nombre_firmante": request.user.get_full_name().strip() or request.user.username,
+            "cargo_firmante": "Consultor",
+            "entidad_firmante": "",
+        })
+    messages.success(request, f"El Consultor firmó y autorizó {consecutivo.consecutivo}.")
+    return redirect("home:consulta_consecutivos")
 
 
 @login_required
@@ -1375,6 +1490,14 @@ def tablero_control(request):
 
 @login_required
 def consecutivo_consultor(request):
+    es_consultor = request.user.is_superuser or request.user.groups.filter(
+        name="Consultor"
+    ).exists()
+    entrada_id = request.GET.get("entrada_id") or request.POST.get("entrada_id")
+    entrada = None
+    if entrada_id:
+        entrada = Comunicacion.objects.filter(pk=entrada_id, tipo="ENTRADA").first()
+
     if request.method == "GET":
         anio = timezone.localdate().year
         ultimo = (
@@ -1400,6 +1523,16 @@ def consecutivo_consultor(request):
                     request.user.get_full_name().strip()
                     or request.user.username
                 ),
+                "entrada": entrada,
+                "entrada_id": entrada.id if entrada else "",
+                "es_consultor": es_consultor,
+                # Solo se ofrecen observaciones de la entrada que todavía no
+                # están vinculadas a otro consecutivo.
+                "observaciones_disponibles": (
+                    entrada.observaciones_registro.filter(consecutivo__isnull=True)
+                    .select_related("usuario")
+                    if entrada else []
+                ),
             },
         )
 
@@ -1414,6 +1547,7 @@ def consecutivo_consultor(request):
         )
         return render(request, "home/consecutivo_consultor.html")
     responsable = request.user.get_full_name().strip() or request.user.username
+    observacion_ids = request.POST.getlist("observacion_ids")
     observaciones = "\n".join(
         parte
         for parte in (
@@ -1494,12 +1628,58 @@ def consecutivo_consultor(request):
             consecutivo.usuario = request.user
             consecutivo.firma_x = firma_x
             consecutivo.firma_y = firma_y
+            consecutivo.comunicacion = entrada
+            consecutivo.estado_flujo = "AUTORIZADO" if es_consultor else "BORRADOR"
+            if es_consultor:
+                consecutivo.firmado_por = request.user
+                consecutivo.fecha_firma = timezone.now()
             consecutivo.save()
-            generar_pdf_consecutivo(consecutivo, datos_documento)
+
+            if entrada:
+                entrada.consecutivo = numero
+                entrada.save(update_fields=["consecutivo"])
+
+                # Asocia únicamente observaciones de esta entrada que aún no
+                # pertenecen a otro consecutivo. Así se admite una o varias
+                # sin que un usuario pueda enlazar registros ajenos.
+                if observacion_ids:
+                    ComunicacionObservacion.objects.filter(
+                        pk__in=observacion_ids,
+                        comunicacion=entrada,
+                        consecutivo__isnull=True,
+                    ).update(consecutivo=consecutivo)
+
+            observacion_texto = (form.cleaned_data.get("observaciones") or "").strip()
+            if observacion_texto:
+                ComunicacionObservacion.objects.create(
+                    comunicacion=entrada,
+                    consecutivo=consecutivo,
+                    usuario=request.user,
+                    texto=observacion_texto,
+                )
+
+            if entrada:
+                Historial.objects.create(
+                    comunicacion=entrada,
+                    usuario=request.user,
+                    accion="Respuesta generada",
+                    descripcion=(
+                        f"Se respondió la entrada con el consecutivo {numero}."
+                    ),
+                )
+
+            # El PDF con firma representa la autorización del Consultor. Los
+            # demás roles solo dejan el documento como borrador ajustable.
+            if es_consultor:
+                generar_pdf_consecutivo(consecutivo, datos_documento)
 
         messages.success(
             request,
-            f"Consecutivo {numero} generado correctamente.",
+            (
+                f"Consecutivo {numero} autorizado y firmado correctamente."
+                if es_consultor else
+                f"Consecutivo {numero} guardado como borrador para revisión del Consultor."
+            ),
         )
         return redirect("home:consulta_consecutivos")
     except Exception as error:

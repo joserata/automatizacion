@@ -3,7 +3,13 @@ from django.test import TestCase
 from django.urls import reverse
 from django.utils import timezone
 
-from applications.comunicaciones.models import Comunicacion, Consecutivo, Historial, Responsable
+from applications.comunicaciones.models import (
+    Comunicacion,
+    ComunicacionObservacion,
+    Consecutivo,
+    Historial,
+    Responsable,
+)
 
 
 class ConsecutivoConsultorTest(TestCase):
@@ -42,6 +48,72 @@ class ConsecutivoConsultorTest(TestCase):
         self.assertEqual(consecutivo.dirigido_a, "MarÃ­a PÃ©rez")
         self.assertTrue(consecutivo.consecutivo.startswith("N.1.014-"))
         self.assertIn("Contenido de prueba", consecutivo.observaciones)
+
+    def test_asocia_observaciones_de_entrada_y_registra_historial(self):
+        self.client.force_login(self.usuario)
+        entrada = Comunicacion.objects.create(
+            tipo="ENTRADA",
+            fecha=timezone.now(),
+            remitente="origen@example.com",
+            asunto="Solicitud de prueba",
+            mensaje="Mensaje recibido",
+        )
+        observacion_1 = ComunicacionObservacion.objects.create(
+            comunicacion=entrada,
+            usuario=self.usuario,
+            texto="Primera observación",
+        )
+        observacion_2 = ComunicacionObservacion.objects.create(
+            comunicacion=entrada,
+            usuario=self.usuario,
+            texto="Segunda observación",
+        )
+
+        response = self.client.post(
+            reverse("home:consecutivo_consultor"),
+            {
+                "entrada_id": entrada.id,
+                "dirigido_a": "María Pérez",
+                "asunto": "Respuesta a solicitud",
+                "mensaje": "Contenido de la respuesta",
+                "observacion_ids": [observacion_1.id, observacion_2.id],
+            },
+        )
+
+        self.assertRedirects(response, reverse("home:consulta_consecutivos"))
+        consecutivo = Consecutivo.objects.get()
+        self.assertEqual(consecutivo.comunicacion, entrada)
+        self.assertEqual(consecutivo.observaciones_registro.count(), 3)
+        self.assertTrue(Historial.objects.filter(
+            comunicacion=entrada,
+            accion="Respuesta generada",
+            descripcion__contains=consecutivo.consecutivo,
+        ).exists())
+
+        response = self.client.get(reverse("home:consulta_consecutivos"))
+        self.assertContains(response, "Solicitud de prueba")
+        self.assertContains(response, "Primera observación")
+
+    def test_modal_crea_varias_observaciones_para_consecutivo(self):
+        self.client.force_login(self.usuario)
+        consecutivo = Consecutivo.objects.create(
+            consecutivo="N.1.014-0001-26",
+            fecha=timezone.localdate(),
+            dirigido_a="Destinatario",
+            asunto="Asunto",
+            funcionario_responsable="Ana Consultora",
+            tipo_archivo="Comunicación oficial",
+            ubicacion="Archivo",
+            usuario=self.usuario,
+        )
+
+        response = self.client.post(
+            reverse("home:crear_observaciones_consecutivo", args=[consecutivo.id]),
+            {"observaciones": ["Primera", "Segunda"]},
+        )
+
+        self.assertRedirects(response, reverse("home:consulta_consecutivos"))
+        self.assertEqual(consecutivo.observaciones_registro.count(), 2)
 
 
 class RolDeComunicacionesTest(TestCase):

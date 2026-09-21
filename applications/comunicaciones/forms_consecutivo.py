@@ -17,6 +17,9 @@ class ConsecutivoForm(forms.ModelForm):
             "documento",
             "firma_x",
             "firma_y",
+            "estado_flujo",
+            "firmado_por",
+            "fecha_firma",
         )
 
         widgets = {

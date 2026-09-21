@@ -91,7 +91,7 @@ DATABASES = {
 
         "NAME": "rpa",
 
-        "USER": "root",
+        "USER": "admin",
 
         "PASSWORD": "Admin123/*",
 
