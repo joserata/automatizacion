@@ -147,6 +147,11 @@ urlpatterns = [
     name="consulta_consecutivos",
     ),
     path(
+        "consecutivos/<int:consecutivo_id>/editar/",
+        views.editar_consecutivo,
+        name="editar_consecutivo",
+    ),
+    path(
         "consecutivos/<int:consecutivo_id>/observaciones/",
         views.crear_observaciones_consecutivo,
         name="crear_observaciones_consecutivo",

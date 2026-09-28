@@ -136,6 +136,7 @@
 
                             <th>Archivado</th>
                             <th class="text-center">Documento firmado</th>
+                            <th class="text-center">Ajustar observaciones</th>
 
                         </tr>
 
@@ -284,6 +285,15 @@
                                     <span class="text-muted small">Sin PDF</span>
                                 {% endif %}
                             </td>
+                            <td class="text-center">
+                                {% if consecutivo.estado_flujo != "AUTORIZADO" %}
+    <a href="{% url 'home:editar_consecutivo' consecutivo.id %}"
+       class="btn btn-sm btn-outline-primary">
+        <i class="bi bi-pencil"></i>
+        Editar
+    </a>
+{% endif %}
+                            </td>    
 
                         </tr>
 

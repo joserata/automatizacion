@@ -1,0 +1,435 @@
+{% extends "base.html" %}
+
+{% block content %}
+
+<div class="container-fluid py-4">
+
+    <!-- ENCABEZADO -->
+    <div class="d-flex justify-content-between align-items-center mb-4">
+        <div>
+            <h3 class="mb-1">
+                <i class="bi bi-pencil-square"></i>
+                Editar consecutivo
+            </h3>
+
+            <p class="text-muted mb-0">
+                Consecutivo:
+                <strong>{{ consecutivo.consecutivo }}</strong>
+            </p>
+        </div>
+
+        <a href="{% url 'home:consulta_consecutivos' %}"
+           class="btn btn-secondary">
+            <i class="bi bi-arrow-left"></i>
+            Volver
+        </a>
+    </div>
+
+
+    <!-- INFORMACIÓN DEL ESTADO -->
+    <div class="container-fluid">
+        <div class="card-body">
+
+            <div class="row">
+
+                <div class="col-md-4">
+                    <strong>Estado actual</strong>
+
+                    <div class="mt-2">
+                        {% if consecutivo.estado_flujo == "AUTORIZADO" %}
+
+                            <span class="badge bg-success">
+                                Autorizado
+                            </span>
+
+                        {% elif consecutivo.estado_flujo == "EN_TRAMITE" %}
+
+                            <span class="badge bg-warning text-dark">
+                                En trámite
+                            </span>
+
+                        {% else %}
+
+                            <span class="badge bg-secondary">
+                                Borrador
+                            </span>
+
+                        {% endif %}
+                    </div>
+                </div>
+
+
+                <div class="col-md-4">
+                    <strong>Elaboró</strong>
+
+                    <div class="mt-2">
+                        {{ elaboro|default:"No registrado" }}
+                    </div>
+                </div>
+
+
+                <div class="col-md-4">
+                    <strong>Fecha de creación</strong>
+
+                    <div class="mt-2">
+                        {{ consecutivo.fecha_creacion|date:"d/m/Y H:i" }}
+                    </div>
+                </div>
+
+            </div>
+
+        </div>
+    </div>
+
+
+    <!-- OBSERVACIONES DEL CONSULTOR -->
+    {% if observaciones_lista %}
+
+    <div class="container-fluid">
+
+        <div class="card-header bg-warning-subtle">
+            <h5 class="mb-0">
+                <i class="bi bi-chat-left-text"></i>
+                Observaciones del Consultor
+            </h5>
+        </div>
+
+        <div class="card-body">
+
+            {% for observacion in observaciones_lista %}
+
+                <div class="border rounded p-3 mb-3">
+
+                    <div class="d-flex justify-content-between">
+
+                        <div>
+                            <strong>
+                                {{ observacion.usuario.get_full_name|default:observacion.usuario.username }}
+                            </strong>
+                        </div>
+
+                        <small class="text-muted">
+                            {{ observacion.fecha_creacion|date:"d/m/Y H:i" }}
+                        </small>
+
+                    </div>
+
+                    <hr>
+
+                    <div>
+                        {{ observacion.texto|linebreaks }}
+                    </div>
+
+                    <div class="mt-2">
+
+                        {% if observacion.estado == "ABIERTA" %}
+
+                            <span class="badge bg-warning text-dark">
+                                Pendiente de atender
+                            </span>
+
+                        {% else %}
+
+                            <span class="badge bg-success">
+                                Cerrada
+                            </span>
+
+                        {% endif %}
+
+                    </div>
+
+                </div>
+
+            {% endfor %}
+
+        </div>
+    </div>
+
+    {% endif %}
+
+
+    <!-- FORMULARIO DE EDICIÓN -->
+    <form method="POST">
+
+        {% csrf_token %}
+
+        <div class="container-fluid">
+
+            <div class="card-header">
+                <h5 class="mb-0">
+                    <i class="bi bi-file-earmark-text"></i>
+                    Información del documento
+                </h5>
+            </div>
+
+
+            <div class="card-body">
+
+                <div class="row">
+
+                    <!-- DIRIGIDO A -->
+                    <div class="col-md-6 mb-3">
+
+                        <label class="form-label">
+                            Dirigido a
+                            <span class="text-danger">*</span>
+                        </label>
+
+                        <input type="text"
+                               name="dirigido_a"
+                               class="form-control"
+                               value="{{ datos.dirigido_a|default:'' }}"
+                               required>
+
+                    </div>
+
+
+                    <!-- CARGO DESTINATARIO -->
+                    <div class="col-md-6 mb-3">
+
+                        <label class="form-label">
+                            Cargo destinatario
+                        </label>
+
+                        <input type="text"
+                               name="cargo_destinatario"
+                               class="form-control"
+                               value="{{ datos.cargo_destinatario|default:'' }}">
+
+                    </div>
+
+
+                    <!-- ENTIDAD DESTINATARIO -->
+                    <div class="col-md-6 mb-3">
+
+                        <label class="form-label">
+                            Entidad destinatario
+                        </label>
+
+                        <input type="text"
+                               name="entidad_destinatario"
+                               class="form-control"
+                               value="{{ datos.entidad_destinatario|default:'' }}">
+
+                    </div>
+
+
+                    <!-- ASUNTO -->
+                    <div class="col-md-6 mb-3">
+
+                        <label class="form-label">
+                            Asunto
+                            <span class="text-danger">*</span>
+                        </label>
+
+                        <input type="text"
+                               name="asunto"
+                               class="form-control"
+                               value="{{ datos.asunto|default:'' }}"
+                               required>
+
+                    </div>
+
+
+                    <!-- REFERENCIA -->
+                    <div class="col-md-6 mb-3">
+
+                        <label class="form-label">
+                            Referencia
+                        </label>
+
+                        <input type="text"
+                               name="referencia"
+                               class="form-control"
+                               value="{{ datos.referencia|default:'' }}">
+
+                    </div>
+
+
+                    <!-- COPIA -->
+                    <div class="col-md-6 mb-3">
+
+                        <label class="form-label">
+                            Copia
+                        </label>
+
+                        <input type="text"
+                               name="copia"
+                               class="form-control"
+                               value="{{ datos.copia|default:'' }}">
+
+                    </div>
+
+
+                    <!-- PRIORIDAD -->
+                    <div class="col-md-4 mb-3">
+
+                        <label class="form-label">
+                            Prioridad
+                        </label>
+
+                        <select name="prioridad"
+                                class="form-select">
+
+                            <option value="NORMAL"
+                                {% if datos.prioridad == "NORMAL" %}selected{% endif %}>
+                                Normal
+                            </option>
+
+                            <option value="URGENTE"
+                                {% if datos.prioridad == "URGENTE" %}selected{% endif %}>
+                                Urgente
+                            </option>
+
+                            <option value="ALTA"
+                                {% if datos.prioridad == "ALTA" %}selected{% endif %}>
+                                Alta
+                            </option>
+
+                        </select>
+
+                    </div>
+
+
+                    <!-- LUGAR Y FECHA -->
+                    <div class="col-md-8 mb-3">
+
+                        <label class="form-label">
+                            Lugar de expedición
+                        </label>
+
+                        <input type="text"
+                               name="lugar_fecha"
+                               class="form-control"
+                               value="{{ datos.lugar_fecha|default:'Bogotá, D. C.' }}">
+
+                    </div>
+
+
+                    <!-- NOMBRE FIRMANTE -->
+                    <div class="col-md-6 mb-3">
+
+                        <label class="form-label">
+                            Nombre del firmante
+                        </label>
+
+                        <input type="text"
+                               name="nombre_firmante"
+                               class="form-control"
+                               value="{{ datos.nombre_firmante|default:'' }}">
+
+                    </div>
+
+
+                    <!-- CARGO FIRMANTE -->
+                    <div class="col-md-6 mb-3">
+
+                        <label class="form-label">
+                            Cargo del firmante
+                        </label>
+
+                        <input type="text"
+                               name="cargo_firmante"
+                               class="form-control"
+                               value="{{ datos.cargo_firmante|default:'' }}">
+
+                    </div>
+
+
+                    <!-- ENTIDAD FIRMANTE -->
+                    <div class="col-md-12 mb-3">
+
+                        <label class="form-label">
+                            Entidad o correo del firmante
+                        </label>
+
+                        <input type="text"
+                               name="entidad_firmante"
+                               class="form-control"
+                               value="{{ datos.entidad_firmante|default:'' }}">
+
+                    </div>
+
+
+                    <!-- MENSAJE -->
+                    <div class="col-md-12 mb-3">
+
+                        <label class="form-label">
+                            Contenido del documento
+                            <span class="text-danger">*</span>
+                        </label>
+
+                        <textarea name="mensaje"
+                                  class="form-control"
+                                  rows="12"
+                                  required>{{ datos.mensaje|default:'' }}</textarea>
+
+                    </div>
+
+                </div>
+
+
+                <hr>
+
+
+                <!-- COMENTARIO DEL AJUSTE -->
+                <div class="mb-3">
+
+                    <label class="form-label">
+                        Comentario sobre los ajustes realizados
+                    </label>
+
+                    <textarea name="comentario_ajuste"
+                              class="form-control"
+                              rows="4"
+                              placeholder="Indique brevemente qué cambios realizó para atender las observaciones del Consultor..."></textarea>
+
+                    <div class="form-text">
+                        Este comentario quedará registrado en el historial del consecutivo.
+                    </div>
+
+                </div>
+
+
+                <!-- POSICIÓN FIRMA -->
+                <input type="hidden"
+                       name="firma_x"
+                       value="{{ consecutivo.firma_x|default:'0.5' }}">
+
+                <input type="hidden"
+                       name="firma_y"
+                       value="{{ consecutivo.firma_y|default:'0.5' }}">
+
+
+            </div>
+
+
+            <!-- BOTONES -->
+            <div class="card-footer d-flex justify-content-between">
+
+                <a href="{% url 'home:consulta_consecutivos' %}"
+                   class="btn btn-secondary">
+
+                    <i class="bi bi-x-circle"></i>
+                    Cancelar
+
+                </a>
+
+
+                <button type="submit"
+                        class="btn btn-primary">
+
+                    <i class="bi bi-save"></i>
+                    Guardar modificaciones
+
+                </button>
+
+            </div>
+
+        </div>
+
+    </form>
+
+</div>
+
+{% endblock %}
