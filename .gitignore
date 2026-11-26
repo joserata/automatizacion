@@ -17,3 +17,5 @@ media/adjuntos/
 
 # VS Code
 .vscode/
+config/*BACKUP*.json
+config/*backup*.json

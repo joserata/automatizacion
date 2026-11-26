@@ -251,7 +251,14 @@
                             </td>
 
                             <td>
-                                {{ consecutivo.ubicacion }}
+                                {% if consecutivo.ubicacion|slice:":4" == "http" %}
+                                    <a href="{{ consecutivo.ubicacion }}" target="_blank" rel="noopener noreferrer">
+                                        <i class="bi bi-cloud-arrow-up"></i>
+                                        Abrir en Drive
+                                    </a>
+                                {% else %}
+                                    {{ consecutivo.ubicacion }}
+                                {% endif %}
                             </td>
 
                             <td>

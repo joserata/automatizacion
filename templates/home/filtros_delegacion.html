@@ -1,0 +1,79 @@
+{% extends 'base.html' %}
+
+{% block content %}
+<div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
+    <h2 class="mb-0">Filtros de delegación</h2>
+    <div class="d-flex gap-2">
+        <a href="{% url 'home:entrada' %}" class="btn btn-outline-secondary">
+            <i class="bi bi-arrow-left"></i>
+            Volver a entradas
+        </a>
+        <a href="{% url 'home:reglas' %}" class="btn btn-outline-primary">
+            Reglas de delegación
+        </a>
+    </div>
+</div>
+
+<p class="text-muted">Si el asunto o el mensaje contiene alguna palabra activa, el correo se conserva en Entradas y no se radica ni se delega automáticamente.</p>
+
+<form method="post" class="row g-2 align-items-end mb-4">
+    {% csrf_token %}
+    <div class="col-md-8">
+        <label for="{{ form.palabra.id_for_label }}" class="form-label">Palabra o frase a excluir</label>
+        {{ form.palabra }}
+        {% for error in form.palabra.errors %}
+            <div class="text-danger small">{{ error }}</div>
+        {% endfor %}
+    </div>
+    <div class="col-md-auto">
+        <button type="submit" class="btn btn-primary">
+            <i class="bi bi-plus-lg"></i>
+            Agregar filtro
+        </button>
+    </div>
+</form>
+
+<div class="table-responsive">
+    <table class="table table-striped table-bordered align-middle">
+        <thead class="table-light">
+            <tr>
+                <th>Palabra o frase</th>
+                <th>Estado</th>
+                <th class="text-end">Acciones</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for filtro in filtros %}
+            <tr>
+                <td>{{ filtro.palabra }}</td>
+                <td>
+                    {% if filtro.activo %}
+                    <span class="badge text-bg-success">Activo</span>
+                    {% else %}
+                    <span class="badge text-bg-secondary">Inactivo</span>
+                    {% endif %}
+                </td>
+                <td class="text-end">
+                    <form method="post" action="{% url 'home:cambiar_estado_filtro_delegacion' filtro.id %}" class="d-inline">
+                        {% csrf_token %}
+                        <button type="submit" class="btn btn-sm btn-outline-secondary">
+                            {% if filtro.activo %}Desactivar{% else %}Activar{% endif %}
+                        </button>
+                    </form>
+                    <form method="post" action="{% url 'home:eliminar_filtro_delegacion' filtro.id %}" class="d-inline" onsubmit="return confirm('¿Eliminar este filtro?');">
+                        {% csrf_token %}
+                        <button type="submit" class="btn btn-sm btn-outline-danger" title="Eliminar filtro">
+                            <i class="bi bi-trash"></i>
+                        </button>
+                    </form>
+                </td>
+            </tr>
+            {% empty %}
+            <tr>
+                <td colspan="3" class="text-center text-muted">No hay filtros configurados.</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</div>
+{% endblock %}

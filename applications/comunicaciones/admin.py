@@ -1,6 +1,6 @@
 from django.contrib import admin
 from django.utils.html import format_html
-from .models import Alerta, Adjunto, Comunicacion, Consecutivo, Historial, Regla, ReglaAlerta, Responsable
+from .models import Alerta, Adjunto, Comunicacion, Consecutivo, FiltroDelegacion, Historial, Regla, ReglaAlerta, Responsable
 
 
 @admin.register(Alerta)
@@ -23,6 +23,7 @@ class AlertaAdmin(admin.ModelAdmin):
 
 admin.site.register(Responsable)
 admin.site.register(Regla)
+admin.site.register(FiltroDelegacion)
 admin.site.register(ReglaAlerta)
 admin.site.register(Comunicacion)
 admin.site.register(Adjunto)

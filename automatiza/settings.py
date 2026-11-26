@@ -91,13 +91,13 @@ DATABASES = {
 
         "NAME": "rpa",
 
-        "USER": "admin",
+        "USER": "root",
 
-        "PASSWORD": "Admin123/*",
+        "PASSWORD": "Admin123*/",
 
         "HOST": "127.0.0.1",
 
-        "PORT": "3307",
+        "PORT": "3306",
 
         "OPTIONS": {
 
@@ -163,7 +163,10 @@ import os
 
 MEDIA_URL = "/media/"
 MEDIA_ROOT = BASE_DIR / "media"
-GMAIL_ACCOUNT = os.getenv("GMAIL_ACCOUNT", "js.caballero1@gmail.com").lower()
+GMAIL_ACCOUNT = os.getenv("GMAIL_ACCOUNT", "dned_gitest01@unal.edu.co").lower()
+# La bandeja de entrada solo muestra lo sincronizado desde que se conectó la
+# cuenta actual. Vacío = mostrar todo el historial.
+GMAIL_ACCOUNT_DESDE = os.getenv("GMAIL_ACCOUNT_DESDE", "2026-11-26T17:30:00-05:00")
 GMAIL_CREDENTIALS_FILE = BASE_DIR / "config" / "google_client_secret.json"
 GMAIL_TOKEN_FILE = BASE_DIR / "config" / "google_token.json"
 GMAIL_AUTO_SYNC_ENABLED = os.getenv("GMAIL_AUTO_SYNC_ENABLED", "true").lower() == "true"

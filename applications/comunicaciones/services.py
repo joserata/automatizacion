@@ -25,7 +25,7 @@ from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
-from .models import Comunicacion, Historial, Regla
+from .models import Comunicacion, FiltroDelegacion, Historial, Regla
 from .pdf_service import generar_pdf
 
 
@@ -640,6 +640,22 @@ def _normalizar(texto):
 # BUSCAR REGLA
 # ==========================================================
 
+def _buscar_filtro_delegacion(comunicacion):
+    contenido = _normalizar(
+        f"{comunicacion.asunto}\n"
+        f"{comunicacion.mensaje}"
+    )
+
+    filtros = FiltroDelegacion.objects.filter(activo=True).order_by("id")
+
+    for filtro in filtros:
+        palabra = _normalizar(filtro.palabra)
+        if palabra and palabra in contenido:
+            return filtro
+
+    return None
+
+
 def _buscar_regla(comunicacion):
     """
     Busca la primera regla activa que aparezca
@@ -733,6 +749,11 @@ def _radicar_si_aplica(comunicacion):
     print("ASUNTO:", comunicacion.asunto)
     print("RADICADO:", comunicacion.radicado)
     print("========================================")
+
+    filtro = _buscar_filtro_delegacion(comunicacion)
+    if filtro:
+        print("DELEGACIÓN OMITIDA POR FILTRO:", filtro.palabra)
+        return False
 
     # ------------------------------------------------------
     # Buscar regla

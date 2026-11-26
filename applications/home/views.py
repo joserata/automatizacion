@@ -9,8 +9,9 @@ from django.views.decorators.http import require_POST
 from django.db import transaction
 from google.auth.exceptions import RefreshError
 from django.utils import timezone
-from django.db.models import Count, Prefetch
+from django.db.models import Count, Prefetch, Q
 from applications.comunicaciones.forms import (
+    FiltroDelegacionForm,
     ReglaForm,
     ResponsableForm,
 )
@@ -22,6 +23,7 @@ from applications.comunicaciones.models import (
     Consecutivo,
     Alerta,
     Asignacion,
+    FiltroDelegacion,
     Historial,
     Regla,
     Responsable,
@@ -36,6 +38,7 @@ from applications.comunicaciones.services import (
 from applications.usuarios.decorators import grupo_requerido
 
 from .dashboard import Dashboard
+from .services import comunicaciones_cuenta_actual, consecutivos_cuenta_actual
 
 
 import json
@@ -85,9 +88,8 @@ def consecutivos_admin(request):
     from applications.comunicaciones.models import Consecutivo
 
     consecutivos = (
-        Consecutivo.objects
+        consecutivos_cuenta_actual()
         .select_related("usuario")
-        .all()
         .order_by("-id")
     )
 
@@ -118,7 +120,7 @@ def _con_alertas(comunicaciones):
 def entrada(request):
 
     comunicaciones = (
-        Comunicacion.objects
+        comunicaciones_cuenta_actual()
         .filter(tipo="ENTRADA")
         .select_related("responsable", "usuario")
         .order_by("-fecha")
@@ -147,23 +149,28 @@ def entrada(request):
     # OPERADOR
     # ======================================================
     elif request.user.groups.filter(name="Operador").exists():
-
-        responsable = (
-            Responsable.objects
-            .filter(
-                usuario=request.user,
-                activo=True
-            )
-            .first()
+        delegacion_operador = Q(
+            responsable__usuario=request.user,
+            responsable__activo=True,
+        ) | Q(
+            asignaciones__responsable__usuario=request.user,
+            asignaciones__responsable__activo=True,
+            asignaciones__activa=True,
         )
 
-        if responsable:
-            comunicaciones = comunicaciones.filter(
-                responsable=responsable,
-                estado="DELEGADO"
+        if request.user.email:
+            delegacion_operador |= Q(
+                responsable__correo__iexact=request.user.email,
+                responsable__activo=True,
+            ) | Q(
+                asignaciones__responsable__correo__iexact=request.user.email,
+                asignaciones__responsable__activo=True,
+                asignaciones__activa=True,
             )
-        else:
-            comunicaciones = comunicaciones.none()
+
+        comunicaciones = comunicaciones.filter(
+            estado="DELEGADO",
+        ).filter(delegacion_operador).distinct()
 
     # ======================================================
     # CONSULTOR
@@ -205,7 +212,7 @@ def entrada(request):
 def salida(request):
 
     comunicaciones = (
-        Comunicacion.objects
+        comunicaciones_cuenta_actual()
         .filter(tipo="SALIDA")
         .select_related("usuario")
         .order_by("-fecha")
@@ -560,6 +567,41 @@ def reglas(request):
     )
 
 
+@grupo_requerido("Administrador")
+def filtros_delegacion(request):
+    form = FiltroDelegacionForm(request.POST or None)
+
+    if request.method == "POST" and form.is_valid():
+        form.save()
+        messages.success(request, "Filtro guardado correctamente.")
+        return redirect("home:filtros_delegacion")
+
+    filtros = FiltroDelegacion.objects.order_by("palabra")
+    return render(
+        request,
+        "home/filtros_delegacion.html",
+        {"form": form, "filtros": filtros},
+    )
+
+
+@grupo_requerido("Administrador")
+@require_POST
+def cambiar_estado_filtro_delegacion(request, filtro_id):
+    filtro = get_object_or_404(FiltroDelegacion, pk=filtro_id)
+    filtro.activo = not filtro.activo
+    filtro.save(update_fields=["activo"])
+    return redirect("home:filtros_delegacion")
+
+
+@grupo_requerido("Administrador")
+@require_POST
+def eliminar_filtro_delegacion(request, filtro_id):
+    filtro = get_object_or_404(FiltroDelegacion, pk=filtro_id)
+    filtro.delete()
+    messages.success(request, "Filtro eliminado.")
+    return redirect("home:filtros_delegacion")
+
+
 # ==========================================================
 # EDITAR / CREAR REGLA
 # ==========================================================
@@ -689,7 +731,7 @@ def remitir_transaccion(request):
 def entrada_tran(request):
 
     comunicaciones = (
-        Comunicacion.objects
+        comunicaciones_cuenta_actual()
         .filter(
             tipo="ENTRADA",
             remitido_transaccion=True,
@@ -934,10 +976,8 @@ def extraer_datos_consecutivo(consecutivo):
     return datos
 
 
-def guardar_pdf_y_subir_drive(consecutivo, datos_documento, usuario_firmante=None):
-    """Genera el PDF oficial firmado del consecutivo y lo sube a Google Drive."""
-    generar_pdf_consecutivo(consecutivo, datos_documento)
-
+def subir_consecutivo_a_drive(consecutivo):
+    """Sube el PDF ya generado del consecutivo a la carpeta de Drive."""
     drive_url = None
     drive_id = None
     try:
@@ -965,6 +1005,12 @@ def guardar_pdf_y_subir_drive(consecutivo, datos_documento, usuario_firmante=Non
 
     return drive_url
 
+
+def guardar_pdf_y_subir_drive(consecutivo, datos_documento, usuario_firmante=None):
+    """Genera el PDF oficial firmado del consecutivo y lo sube a Google Drive."""
+    generar_pdf_consecutivo(consecutivo, datos_documento)
+    return subir_consecutivo_a_drive(consecutivo)
+
 # ==========================================================
 # CONSULTA DE CONSECUTIVOS DEL USUARIO
 # ==========================================================
@@ -976,9 +1022,9 @@ def consulta_consecutivos(request):
     es_autorizador = es_usuario_autorizador(request.user)
 
     consecutivos = (
-        Consecutivo.objects.all()
+        consecutivos_cuenta_actual()
         if es_autorizador
-        else Consecutivo.objects.filter(usuario=request.user)
+        else consecutivos_cuenta_actual().filter(usuario=request.user)
     )
     consecutivos = (
         consecutivos
@@ -1339,7 +1385,7 @@ def consecutivos_admin(request):
         )
 
     consecutivos = (
-        Consecutivo.objects
+        consecutivos_cuenta_actual()
         .select_related("usuario")
         .order_by("-fecha_creacion", "-id")
     )
@@ -1361,7 +1407,7 @@ def consecutivos_admin(request):
 def consolidado_radicados(request):
 
     radicados = (
-        Comunicacion.objects
+        comunicaciones_cuenta_actual()
         .filter(
             tipo="ENTRADA",
             radicado__isnull=False
@@ -1404,7 +1450,7 @@ def consolidado_radicados(request):
 def exportar_radicados_excel(request):
 
     radicados = (
-        Comunicacion.objects
+        comunicaciones_cuenta_actual()
         .filter(
             tipo="ENTRADA",
             radicado__isnull=False
@@ -1521,7 +1567,7 @@ def exportar_radicados_excel(request):
 def exportar_consecutivos_excel(request):
 
     consecutivos = (
-        Consecutivo.objects
+        consecutivos_cuenta_actual()
         .select_related("usuario")
         .order_by("id")
     )
@@ -1648,9 +1694,9 @@ def tablero_control(request):
     # COMUNICACIONES
     # ------------------------------------------------------
 
-    total_comunicaciones = Comunicacion.objects.count()
+    total_comunicaciones = comunicaciones_cuenta_actual().count()
 
-    total_radicados = Comunicacion.objects.exclude(
+    total_radicados = comunicaciones_cuenta_actual().exclude(
         radicado__isnull=True
     ).exclude(
         radicado=""
@@ -1664,12 +1710,13 @@ def tablero_control(request):
     # DELEGACIONES
     # ------------------------------------------------------
 
-    total_delegadas = Comunicacion.objects.filter(
+    total_delegadas = comunicaciones_cuenta_actual().filter(
         estado="DELEGADO"
     ).count()
 
     asignaciones_activas = Asignacion.objects.filter(
-        activa=True
+        activa=True,
+        comunicacion__in=comunicaciones_cuenta_actual(),
     ).count()
 
     responsables_activos = Responsable.objects.count()
@@ -1678,7 +1725,7 @@ def tablero_control(request):
     # PENDIENTES
     # ------------------------------------------------------
 
-    total_pendientes = Comunicacion.objects.filter(
+    total_pendientes = comunicaciones_cuenta_actual().filter(
         estado__in=["NUEVO", "PENDIENTE"]
     ).count()
 
@@ -1686,13 +1733,13 @@ def tablero_control(request):
     # CONSECUTIVOS
     # ------------------------------------------------------
 
-    total_consecutivos = Comunicacion.objects.exclude(
+    total_consecutivos = comunicaciones_cuenta_actual().exclude(
         consecutivo__isnull=True
     ).exclude(
         consecutivo=""
     ).count()
 
-    total_archivados = Comunicacion.objects.filter(
+    total_archivados = comunicaciones_cuenta_actual().filter(
     es_archivado=True
     ).count()
 
@@ -1717,7 +1764,7 @@ def tablero_control(request):
     # ------------------------------------------------------
 
     estados_query = (
-        Comunicacion.objects
+        comunicaciones_cuenta_actual()
         .values("estado")
         .annotate(cantidad=Count("id"))
         .order_by("-cantidad")
@@ -1970,14 +2017,29 @@ def consecutivo_consultor(request):
             if es_consultor:
                 generar_pdf_consecutivo(consecutivo, datos_documento)
 
-        messages.success(
-            request,
-            (
-                f"Consecutivo {numero} autorizado y firmado correctamente."
-                if es_consultor else
-                f"Consecutivo {numero} guardado como borrador para revisión del Consultor."
-            ),
+        drive_url = (
+            subir_consecutivo_a_drive(consecutivo)
+            if es_consultor
+            else None
         )
+
+        if es_consultor and drive_url:
+            mensaje_exito = (
+                f"Consecutivo {numero} autorizado y firmado; "
+                "PDF guardado en Google Drive."
+            )
+        elif es_consultor:
+            mensaje_exito = (
+                f"Consecutivo {numero} autorizado y firmado, pero no fue "
+                "posible subir el PDF a Drive. Se conserva localmente."
+            )
+        else:
+            mensaje_exito = (
+                f"Consecutivo {numero} guardado como borrador "
+                "para revisión del Consultor."
+            )
+
+        messages.success(request, mensaje_exito)
         return redirect("home:consulta_consecutivos")
     except Exception as error:
         messages.error(

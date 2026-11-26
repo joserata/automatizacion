@@ -1,6 +1,6 @@
 from django import forms
 
-from .models import Regla, Responsable
+from .models import FiltroDelegacion, Regla, Responsable
 
 
 # ==========================================================
@@ -103,3 +103,18 @@ class ReglaForm(forms.ModelForm):
             lambda responsable:
             f"{responsable.nombre} - {responsable.correo}"
         )
+
+
+class FiltroDelegacionForm(forms.ModelForm):
+
+    class Meta:
+        model = FiltroDelegacion
+        fields = ("palabra",)
+        widgets = {
+            "palabra": forms.TextInput(
+                attrs={
+                    "class": "form-control",
+                    "placeholder": "Ejemplo: promoción, oferta o publicidad",
+                }
+            ),
+        }

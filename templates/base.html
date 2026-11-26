@@ -266,7 +266,7 @@
 
     <div class="items">
 
-        {% if request.user.is_superuser %}
+        {% if request.user.is_superuser or request.user.groups.all.0.name == "Administrador" or request.user.groups.all.0.name == "Operador" %}
             <a href="{% url 'home:entrada' %}" class="item-link">
         {% else %}
             <a href="{% url 'home:entrada_tran' %}" class="item-link">

@@ -3,7 +3,17 @@ from django.test import TestCase
 from django.urls import reverse
 from django.utils import timezone
 
-from .models import Alerta, Comunicacion, Consecutivo, ComunicacionObservacion, ReglaAlerta
+from .models import (
+    Alerta,
+    Comunicacion,
+    Consecutivo,
+    ComunicacionObservacion,
+    FiltroDelegacion,
+    Regla,
+    ReglaAlerta,
+    Responsable,
+)
+from .services import _radicar_si_aplica
 
 
 class AlertasAutomaticasTest(TestCase):
@@ -36,6 +46,34 @@ class AlertasAutomaticasTest(TestCase):
         comunicacion.mensaje = "Contenido actualizado"
         comunicacion.save()
         self.assertEqual(Alerta.objects.filter(comunicacion=comunicacion).count(), 1)
+
+
+class FiltroDelegacionTest(TestCase):
+    def test_filtro_activo_impide_delegar_aunque_coincida_una_regla(self):
+        responsable = Responsable.objects.create(
+            nombre="Operadora",
+            correo="operadora@example.com",
+            dependencia="Prueba",
+        )
+        Regla.objects.create(palabra="servicios", responsable=responsable)
+        FiltroDelegacion.objects.create(palabra="promoción")
+        comunicacion = Comunicacion.objects.create(
+            tipo="ENTRADA",
+            fecha=timezone.now(),
+            remitente="remitente@example.com",
+            asunto="Promoción de servicios",
+            mensaje="Información comercial",
+        )
+
+        resultado = _radicar_si_aplica(comunicacion)
+
+        comunicacion.refresh_from_db()
+        self.assertFalse(resultado)
+        self.assertIsNone(comunicacion.radicado)
+        self.assertEqual(comunicacion.estado, "NUEVO")
+        self.assertFalse(
+            comunicacion.historial_set.filter(accion="Delegacion automatica").exists()
+        )
 
 
 class ComunicacionObservacionTest(TestCase):

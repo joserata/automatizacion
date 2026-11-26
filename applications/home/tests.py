@@ -2,11 +2,14 @@ from django.contrib.auth.models import Group, User
 from django.test import TestCase
 from django.urls import reverse
 from django.utils import timezone
+from unittest.mock import patch
 
 from applications.comunicaciones.models import (
     Comunicacion,
     ComunicacionObservacion,
     Consecutivo,
+    Asignacion,
+    FiltroDelegacion,
     Historial,
     Responsable,
 )
@@ -23,7 +26,12 @@ class ConsecutivoConsultorTest(TestCase):
         )
         self.usuario.groups.add(consultor)
 
-    def test_consultor_guarda_consecutivo(self):
+    @patch("applications.comunicaciones.drive_service.subir_pdf_a_drive")
+    def test_consultor_guarda_consecutivo(self, subir_pdf_a_drive):
+        subir_pdf_a_drive.return_value = {
+            "id": "drive-file-id",
+            "webViewLink": "https://drive.google.com/file/d/drive-file-id/view",
+        }
         self.client.force_login(self.usuario)
 
         response = self.client.post(
@@ -45,11 +53,21 @@ class ConsecutivoConsultorTest(TestCase):
         self.assertRedirects(response, reverse("home:consulta_consecutivos"))
         consecutivo = Consecutivo.objects.get()
         self.assertEqual(consecutivo.usuario, self.usuario)
-        self.assertEqual(consecutivo.dirigido_a, "MarÃ­a PÃ©rez")
+        self.assertEqual(consecutivo.dirigido_a, "María Pérez")
         self.assertTrue(consecutivo.consecutivo.startswith("N.1.014-"))
         self.assertIn("Contenido de prueba", consecutivo.observaciones)
+        subir_pdf_a_drive.assert_called_once()
+        self.assertEqual(subir_pdf_a_drive.call_args.kwargs["tipo"], "SALIDA")
+        self.assertEqual(consecutivo.ubicacion, "https://drive.google.com/file/d/drive-file-id/view")
+        response = self.client.get(reverse("home:consulta_consecutivos"))
+        self.assertContains(response, "Abrir en Drive")
 
-    def test_asocia_observaciones_de_entrada_y_registra_historial(self):
+    @patch("applications.comunicaciones.drive_service.subir_pdf_a_drive")
+    def test_asocia_observaciones_de_entrada_y_registra_historial(self, subir_pdf_a_drive):
+        subir_pdf_a_drive.return_value = {
+            "id": "drive-file-id",
+            "webViewLink": "https://drive.google.com/file/d/drive-file-id/view",
+        }
         self.client.force_login(self.usuario)
         entrada = Comunicacion.objects.create(
             tipo="ENTRADA",
@@ -207,14 +225,75 @@ class RolDeComunicacionesTest(TestCase):
         self.assertEqual(len(list(entrada_response.context["comunicaciones"])), 2)
         self.assertEqual(len(list(salida_response.context["comunicaciones"])), 1)
 
-    def test_operador_ve_solo_los_correos_delegados_a_su_correo(self):
+    def test_operador_ve_solo_las_entradas_delegadas_a_su_correo(self):
+        comunicacion_delegada = Comunicacion.objects.create(
+            tipo="ENTRADA",
+            fecha=timezone.now(),
+            remitente="origen3@test.com",
+            asunto="Entrada delegada",
+            mensaje="Mensaje delegado",
+            destinatarios="destino@test.com",
+            estado="DELEGADO",
+        )
+        otro_responsable = Responsable.objects.create(
+            nombre="Responsable principal",
+            correo="principal@test.com",
+            dependencia="Transacción",
+            activo=True,
+        )
+        comunicacion_delegada.responsable = otro_responsable
+        comunicacion_delegada.save(update_fields=["responsable"])
+        Asignacion.objects.create(
+            comunicacion=comunicacion_delegada,
+            responsable=self.responsable,
+            usuario_asignador=self.admin_user,
+        )
+        responsable_ajeno = Responsable.objects.create(
+            nombre="Otro funcionario",
+            correo="otro@test.com",
+            dependencia="Transacción",
+            activo=True,
+        )
+        otra_delegacion = Comunicacion.objects.create(
+            tipo="ENTRADA",
+            fecha=timezone.now(),
+            remitente="origen4@test.com",
+            asunto="Delegación de otra persona",
+            mensaje="Mensaje no asignado al operador",
+            responsable=responsable_ajeno,
+            estado="DELEGADO",
+        )
+        Asignacion.objects.create(
+            comunicacion=otra_delegacion,
+            responsable=responsable_ajeno,
+            usuario_asignador=self.admin_user,
+        )
+
         self.client.force_login(self.operador_user)
-        response = self.client.get(reverse("home:salida"))
+        response = self.client.get(reverse("home:entrada"))
 
         self.assertEqual(response.status_code, 200)
         comunicaciones = list(response.context["comunicaciones"])
         self.assertEqual(len(comunicaciones), 1)
-        self.assertEqual(comunicaciones[0].id, self.comunicacion_delegada.id)
+        self.assertEqual(comunicaciones[0].id, comunicacion_delegada.id)
+
+    def test_administrador_puede_configurar_filtros_de_delegacion(self):
+        self.client.force_login(self.admin_user)
+        response = self.client.get(reverse("home:filtros_delegacion"))
+        self.assertEqual(response.status_code, 200)
+
+        response = self.client.post(
+            reverse("home:filtros_delegacion"),
+            {"palabra": "promoción"},
+        )
+        self.assertRedirects(response, reverse("home:filtros_delegacion"))
+        filtro = FiltroDelegacion.objects.get(palabra="promoción")
+
+        self.client.post(
+            reverse("home:cambiar_estado_filtro_delegacion", args=[filtro.id])
+        )
+        filtro.refresh_from_db()
+        self.assertFalse(filtro.activo)
 
     def test_todos_los_roles_pueden_abrir_el_formulario_de_consecutivo(self):
         for usuario in (self.admin_user, self.transaccion_user, self.operador_user):

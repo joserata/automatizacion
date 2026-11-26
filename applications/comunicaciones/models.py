@@ -58,6 +58,19 @@ class Regla(models.Model):
         return self.palabra
 
 
+class FiltroDelegacion(models.Model):
+    palabra = models.CharField(max_length=100, unique=True)
+    activo = models.BooleanField(default=True)
+
+    class Meta:
+        verbose_name = "Filtro de delegación"
+        verbose_name_plural = "Filtros de delegación"
+        ordering = ["palabra"]
+
+    def __str__(self):
+        return self.palabra
+
+
 class ReglaAlerta(models.Model):
     """Criterio configurable para identificar comunicaciones con plazo legal."""
 

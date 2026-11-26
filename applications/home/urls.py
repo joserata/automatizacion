@@ -69,6 +69,22 @@ urlpatterns = [
         name="editar_regla",
     ),
 
+    path(
+        "filtros-delegacion/",
+        views.filtros_delegacion,
+        name="filtros_delegacion",
+    ),
+    path(
+        "filtros-delegacion/<int:filtro_id>/estado/",
+        views.cambiar_estado_filtro_delegacion,
+        name="cambiar_estado_filtro_delegacion",
+    ),
+    path(
+        "filtros-delegacion/<int:filtro_id>/eliminar/",
+        views.eliminar_filtro_delegacion,
+        name="eliminar_filtro_delegacion",
+    ),
+
     # ======================================================
     # RESPONSABLES
     # ======================================================
