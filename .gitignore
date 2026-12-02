@@ -19,3 +19,4 @@ media/adjuntos/
 .vscode/
 config/*BACKUP*.json
 config/*backup*.json
+staticfiles/

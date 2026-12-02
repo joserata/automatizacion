@@ -1,80 +1,65 @@
-from datetime import datetime
-
-from django.contrib import messages
-from django.contrib.auth.decorators import login_required
-from django.http import FileResponse, Http404, JsonResponse
-from django.shortcuts import get_object_or_404, redirect, render
-from django.utils import timezone
-from django.utils.http import url_has_allowed_host_and_scheme
-from django.core.exceptions import ValidationError
-from django.core.validators import validate_email
-from applications.usuarios.models import ruta_firma_de
 import base64
+import json
+from datetime import datetime, timedelta
+import logging
 import re
 from email.message import EmailMessage
-from django.urls import reverse
-from django.views.decorators.http import require_POST
+
+from django.contrib import messages
+from django.contrib.auth.decorators import login_required, user_passes_test
+from django.core.exceptions import PermissionDenied, ValidationError
+from django.core.validators import validate_email
 from django.db import transaction
-from google.auth.exceptions import RefreshError
-from django.utils import timezone
 from django.db.models import Count, Max, Prefetch, Q
+from django.http import FileResponse, Http404, HttpResponse, JsonResponse
+from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse
+from django.utils import timezone
+from django.utils.http import url_has_allowed_host_and_scheme
+from django.views.decorators.http import require_POST
+from google.auth.exceptions import RefreshError
+from openpyxl import Workbook
+from openpyxl.styles import Alignment, Font, PatternFill
+from openpyxl.utils import get_column_letter
+
 from applications.comunicaciones.forms import (
     FiltroDelegacionForm,
     ReglaForm,
     ResponsableForm,
 )
-from applications.comunicaciones.forms_consecutivo import (
-    ConsecutivoForm,
-)
+from applications.comunicaciones.forms_consecutivo import ConsecutivoForm
 from applications.comunicaciones.models import (
-    Comunicacion,
-    Consecutivo,
+    Adjunto,
     Alerta,
     Asignacion,
+    Comunicacion,
+    ComunicacionObservacion,
+    Consecutivo,
     FiltroDelegacion,
     Historial,
     Regla,
     Responsable,
-    ComunicacionObservacion,
 )
+from applications.comunicaciones.numeracion import (
+    siguiente_consecutivo as siguiente_consecutivo_global,
+)
+from applications.comunicaciones.pdf_consecutivo import generar_pdf_consecutivo
 from applications.comunicaciones.services import (
     ACCIONES_DELEGACION_MANUAL,
     GmailSyncError,
-    sincronizar_gmail,
-    _servicio_gmail,
     _enviar_delegacion_gmail,
+    _servicio_gmail,
+    sincronizar_gmail,
 )
 from applications.usuarios.decorators import grupo_requerido
+from applications.usuarios.models import ruta_firma_de
 
 from . import avisos
 from .dashboard import Dashboard
 from .services import comunicaciones_cuenta_actual, consecutivos_cuenta_actual
 
+logger = logging.getLogger(__name__)
 
-import json
-from django.contrib.auth.decorators import login_required
-from django.db import IntegrityError, transaction
-from django.shortcuts import redirect, render
-from django.utils import timezone
-
-from applications.comunicaciones.models import Consecutivo
-from django.shortcuts import render, redirect, get_object_or_404
-from django.contrib.auth.decorators import login_required
-
-from django.utils import timezone
-
-from applications.comunicaciones.forms_consecutivo import ConsecutivoForm
-from applications.comunicaciones.models import Comunicacion
-from applications.comunicaciones.pdf_consecutivo import generar_pdf_consecutivo
-from applications.comunicaciones.numeracion import (
-    siguiente_consecutivo as siguiente_consecutivo_global,
-)
-
-from openpyxl import Workbook
-from openpyxl.styles import Font, PatternFill, Alignment
-from openpyxl.utils import get_column_letter
-from django.http import HttpResponse
-from django.contrib.auth.decorators import login_required, user_passes_test
 # ==========================================================
 # DASHBOARD
 # ==========================================================
@@ -86,33 +71,110 @@ from django.contrib.auth.decorators import login_required, user_passes_test
     "Consultor",
 )
 def dashboard(request):
-    return render(
-        request,
-        "home/dashboard.html",
-        Dashboard.datos(),
+    user = request.user
+    grupos = set(user.groups.values_list("name", flat=True))
+    es_admin = user.is_superuser or "Administrador" in grupos
+
+    # Administrador y Transacción: indicadores globales.
+    if es_admin or not grupos & {"Consultor", "Operador"}:
+        return render(request, "home/dashboard.html", Dashboard.datos())
+
+    contexto = {
+        "es_consultor_panel": "Consultor" in grupos,
+        "es_operador_panel": "Operador" in grupos,
+        "firma_novedades": _firma_novedades(user),
+    }
+    if contexto["es_consultor_panel"]:
+        contexto.update(_panel_consultor())
+    if contexto["es_operador_panel"]:
+        contexto.update(_panel_operador(user))
+    return render(request, "home/dashboard_rol.html", contexto)
+
+
+def _alertas_por_vencer(comunicaciones):
+    """Alertas activas vencidas o en amarillo de las comunicaciones dadas."""
+    alertas = (
+        Alerta.objects.filter(estado="ACTIVA", comunicacion__in=comunicaciones)
+        .select_related("regla", "comunicacion")
+        .order_by("fecha_vencimiento")
     )
+    return [a for a in alertas if a.color_semaforo in ("ROJO", "AMARILLO")]
+
+
+def _rango_local(dias=1, desde=None):
+    """(inicio, fin) en hora de Colombia, como datetimes con zona horaria.
+
+    Se filtra por rango porque el MySQL del proyecto no tiene cargadas las
+    tablas de zonas horarias: los filtros __date / __year / __month sobre
+    campos fecha-hora devuelven siempre 0.
+    """
+    desde = desde or timezone.localdate()
+    inicio = timezone.make_aware(datetime.combine(desde, datetime.min.time()))
+    return inicio, inicio + timedelta(days=dias)
+
+
+def _rango_mes_actual():
+    hoy = timezone.localdate()
+    primero = hoy.replace(day=1)
+    siguiente = (primero + timedelta(days=32)).replace(day=1)
+    return _rango_local(dias=(siguiente - primero).days, desde=primero)
+
+
+def _panel_consultor():
+    consecutivos = consecutivos_cuenta_actual()
+    entradas = comunicaciones_cuenta_actual().filter(tipo="ENTRADA")
+    por_vencer = _alertas_por_vencer(entradas.filter(Q(consecutivo__isnull=True) | Q(consecutivo="")))
+    return {
+        "c_por_firmar": consecutivos.filter(estado_flujo="BORRADOR").count(),
+        "c_en_tramite": consecutivos.filter(estado_flujo="EN_TRAMITE").count(),
+        "c_firmados_mes": consecutivos.filter(
+            estado_flujo="AUTORIZADO",
+            fecha_firma__range=_rango_mes_actual(),
+        ).count(),
+        "c_radicados_hoy": entradas.filter(
+            fecha_creacion__gte=_rango_local()[0],
+            fecha_creacion__lt=_rango_local()[1],
+        ).count(),
+        "c_sin_asignar": entradas.filter(responsable__isnull=True).count(),
+        "c_alertas": por_vencer[:6],
+        "c_alertas_total": len(por_vencer),
+        "c_lista_por_firmar": (
+            consecutivos.filter(estado_flujo="BORRADOR")
+            .select_related("usuario", "comunicacion")
+            .order_by("fecha_creacion")[:8]
+        ),
+        "c_ultimos_radicados": (
+            entradas.exclude(radicado__isnull=True)
+            .select_related("responsable")
+            .order_by("-fecha")[:6]
+        ),
+    }
+
+
+def _panel_operador(user):
+    hoy = timezone.localdate()
+    asignadas = _entradas_visibles(user)
+    por_responder = _con_alertas(
+        asignadas.filter(Q(consecutivo__isnull=True) | Q(consecutivo=""))
+    ).order_by("fecha")
+    mios = consecutivos_cuenta_actual().filter(usuario=user)
+    return {
+        "o_por_responder": por_responder.count(),
+        "o_en_borrador": mios.filter(estado_flujo="BORRADOR").count(),
+        "o_por_corregir": mios.filter(estado_flujo="EN_TRAMITE").count(),
+        "o_enviados_mes": mios.filter(
+            fecha_envio__year=hoy.year, fecha_envio__month=hoy.month
+        ).count(),
+        "o_lista_por_responder": por_responder[:8],
+        "o_mis_respuestas": (
+            mios.exclude(estado_flujo="AUTORIZADO")
+            .select_related("comunicacion")
+            .order_by("-fecha_creacion")[:8]
+        ),
+    }
 def es_administrador(user):
     return user.is_authenticated and user.is_superuser
 
-@login_required
-@user_passes_test(es_administrador)
-def consecutivos_admin(request):
-
-    from applications.comunicaciones.models import Consecutivo
-
-    consecutivos = (
-        consecutivos_cuenta_actual()
-        .select_related("usuario")
-        .order_by("-id")
-    )
-
-    return render(
-        request,
-        "home/consecutivos_admin.html",
-        {
-            "consecutivos": consecutivos,
-        }
-    )
 # ==========================================================
 # ENTRADAS
 # ==========================================================
@@ -304,55 +366,35 @@ def sincronizar_correo(request):
 # REMITIR A TRANSACCIÓN
 # ==========================================================
 
-@login_required
+def _remitir_a_transaccion(ids, usuario):
+    """Marca entradas como remitidas a Transacción y deja registro en el historial."""
+    ids = [int(i) for i in ids if str(i).isdigit()]
+    comunicaciones = list(
+        Comunicacion.objects.filter(id__in=ids, tipo="ENTRADA", remitido_transaccion=False)
+    )
+    ahora = timezone.now()
+    with transaction.atomic():
+        for comunicacion in comunicaciones:
+            comunicacion.remitido_transaccion = True
+            comunicacion.fecha_remision = ahora
+            comunicacion.save(update_fields=["remitido_transaccion", "fecha_remision", "fecha_actualizacion"])
+            Historial.objects.create(
+                comunicacion=comunicacion,
+                usuario=usuario,
+                accion="Remitido a Transaccion",
+                descripcion=f"Remitido por {usuario.get_full_name().strip() or usuario.username}",
+            )
+    return len(comunicaciones)
+
+
+@require_POST
+@grupo_requerido("Administrador")
 def remitir_a_transaccion(request):
-
-    if request.method != "POST":
-
-        return JsonResponse(
-            {
-                "ok": False,
-                "mensaje": "Método no permitido.",
-            },
-            status=405,
-        )
-
-    remitidos = request.POST.getlist("remitidos")
-
-    procesados = []
-
-    for valor in remitidos:
-
-        try:
-            comunicacion_id = int(valor)
-
-        except (TypeError, ValueError):
-            continue
-
-        comunicacion = get_object_or_404(
-            Comunicacion,
-            pk=comunicacion_id,
-        )
-
-        Historial.objects.create(
-            comunicacion=comunicacion,
-            usuario=request.user,
-            accion="Remitido a Transaccion",
-            descripcion="Remitido por administrador",
-        )
-
-        procesados.append(
-            comunicacion.id
-        )
-
+    cantidad = _remitir_a_transaccion(request.POST.getlist("remitidos"), request.user)
     return JsonResponse(
         {
             "ok": True,
-            "mensaje": (
-                f"Se remitieron "
-                f"{len(procesados)} "
-                f"comunicaciones a Transacción."
-            ),
+            "mensaje": f"Se remitieron {cantidad} comunicaciones a Transacción.",
         }
     )
 
@@ -375,32 +417,18 @@ def asignar_responsables(request):
         )
 
     asignaciones = request.POST.getlist("asignaciones")
-    print("==========================================")
-    print("ASIGNACIONES RECIBIDAS")
-    print("==========================================")
-    print("POST completo:", request.POST)
-    print("asignaciones:", asignaciones)
-    print("==========================================")
 
-    
     procesados = []
     asignaciones_creadas = 0
     asignaciones_existentes = 0
 
     for valor in asignaciones:
-        print("VALOR DE ASIGNACION RECIBIDO:", valor)
         if ":" not in valor:
             continue
 
         comunicacion_id_raw, responsable_id_raw = (
             valor.split(":", 1)
         )
-        print(
-    "COMUNICACION:",
-    comunicacion_id_raw,
-    "RESPONSABLE:",
-    responsable_id_raw,
-)
         try:
             comunicacion_id = int(comunicacion_id_raw)
             responsable_id = int(responsable_id_raw)
@@ -466,22 +494,11 @@ def asignar_responsables(request):
                     responsable,
                 )
 
-                if enviado:
-                    print(
-                    "CORREO DE DELEGACIÓN ENVIADO:",
-                    responsable.correo,
-                )
-                else:
-                    print(
-                    "CORREO DE DELEGACIÓN NO ENVIADO:",
-                    responsable.correo,
-            )
+                if not enviado:
+                    logger.info("Correo de delegación no enviado (ya notificado o sin correo): %s", responsable.correo)
 
-            except Exception as error:
-                print(
-                "ERROR ENVIANDO CORREO DE DELEGACIÓN:",
-                 error,
-            )
+            except Exception:
+                logger.exception("Error enviando correo de delegación a %s", responsable.correo)
         # ==================================================
         # HISTORIAL
         # ==================================================
@@ -526,7 +543,7 @@ def reportes(request):
 # REGLAS
 # ==========================================================
 
-@login_required
+@grupo_requerido("Administrador")
 def reglas(request):
 
     reglas = (
@@ -583,7 +600,7 @@ def eliminar_filtro_delegacion(request, filtro_id):
 # EDITAR / CREAR REGLA
 # ==========================================================
 
-@login_required
+@grupo_requerido("Administrador")
 def editar_regla(request, regla_id=None):
 
     regla = (
@@ -620,7 +637,7 @@ def editar_regla(request, regla_id=None):
 # EDITAR / CREAR RESPONSABLE
 # ==========================================================
 
-@login_required
+@grupo_requerido("Administrador")
 def editar_responsable(
     request,
     responsable_id=None,
@@ -674,23 +691,8 @@ def editar_responsable(
 @require_POST
 @grupo_requerido("Administrador")
 def remitir_transaccion(request):
-
-    ids = request.POST.getlist(
-        "ids[]"
-    )
-
-    cantidad = (
-        Comunicacion.objects
-        .filter(
-            id__in=ids,
-            tipo="ENTRADA",
-        )
-        .update(
-            remitido_transaccion=True,
-            fecha_remision=timezone.now(),
-        )
-    )
-
+    """Botón "Remitir a Transacción" de Entradas."""
+    cantidad = _remitir_a_transaccion(request.POST.getlist("ids[]"), request.user)
     return JsonResponse(
         {
             "ok": True,
@@ -742,98 +744,8 @@ def entrada_tran(request):
 # ==========================================================
 
 # ==========================================================
-# NUEVO CONSECUTIVO
+# PERMISOS DE FIRMA
 # ==========================================================
-
-def _ultimo_consecutivo_texto(anio):
-    from applications.comunicaciones.numeracion import formatear, ultimo_numero
-    numero = ultimo_numero(anio)
-    return formatear(numero, anio) if numero else "No existen consecutivos"
-
-
-@login_required
-def nuevo_consecutivo(request):
-
-    anio = timezone.now().year
-
-    # ======================================================
-    # BUSCAR ÚLTIMO CONSECUTIVO DEL AÑO
-    # ======================================================
-
-    siguiente_consecutivo = siguiente_consecutivo_global(anio)
-
-    # ======================================================
-    # POST
-    # ======================================================
-
-    if request.method == "POST":
-
-        form = ConsecutivoForm(request.POST)
-
-        if form.is_valid():
-
-            try:
-
-                with transaction.atomic():
-
-                    # Volvemos a consultar dentro de la
-                    # transacción para evitar duplicados.
-
-                    numero = siguiente_consecutivo_global(
-                        anio, bloquear=True
-                    )
-
-                    # ======================================
-                    # GUARDAR
-                    # ======================================
-
-                    consecutivo = form.save(commit=False)
-
-                    consecutivo.consecutivo = numero
-                    consecutivo.usuario = request.user
-
-                    consecutivo.save()
-
-                messages.success(
-                    request,
-                    f"Consecutivo {numero} generado correctamente."
-                )
-
-                return redirect("home:salida")
-
-            except Exception as e:
-
-                messages.error(
-                    request,
-                    f"No fue posible generar el consecutivo: {e}"
-                )
-
-    else:
-
-        form = ConsecutivoForm()
-
-    # ======================================================
-    # MOSTRAR ÚLTIMO Y SIGUIENTE
-    # ======================================================
-
-    contexto = {
-        "form": form,
-        "titulo": "Nuevo consecutivo",
-        "ultimo_consecutivo": _ultimo_consecutivo_texto(anio),
-        "siguiente_consecutivo": siguiente_consecutivo,
-    }
-
-    return render(
-        request,
-        "home/consecutivo_nuevo.html",
-        contexto
-    )
-
-from django.core.exceptions import PermissionDenied
-import logging
-
-logger = logging.getLogger(__name__)
-
 
 def es_usuario_autorizador(user):
     """Determina si un usuario tiene permisos de Consultor o Administrador para autorizar y firmar."""
@@ -2260,7 +2172,7 @@ def _notificar_delegacion(comunicacion, responsable):
     try:
         return _enviar_delegacion_gmail(_servicio_gmail(), comunicacion, responsable)
     except Exception as error:
-        print("NO FUE POSIBLE ENVIAR DELEGACION:", error)
+        logger.warning("No fue posible enviar el correo de delegación: %s", error)
         return False
 
 
@@ -2410,3 +2322,12 @@ def _firma_novedades(user):
 @login_required
 def novedades_entradas(request):
     return JsonResponse({"firma": _firma_novedades(request.user)})
+
+
+@login_required
+def ver_adjunto(request, adjunto_id):
+    """Entrega un adjunto solo a quien puede ver la comunicación (no por /media/)."""
+    adjunto = get_object_or_404(Adjunto.objects.select_related("comunicacion"), pk=adjunto_id)
+    if not adjunto.archivo or not _entradas_visibles(request.user).filter(pk=adjunto.comunicacion_id).exists():
+        raise Http404("Adjunto no disponible")
+    return FileResponse(adjunto.archivo.open("rb"), filename=adjunto.nombre)

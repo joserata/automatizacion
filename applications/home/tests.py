@@ -201,6 +201,8 @@ class RolDeComunicacionesTest(TestCase):
             asunto="Asunto remitido",
             mensaje="Mensaje remitido",
             destinatarios="destino@test.com",
+            # Así la deja el botón "Remitir a Transacción".
+            remitido_transaccion=True,
         )
 
         self.comunicacion_delegada = Comunicacion.objects.create(
@@ -233,6 +235,27 @@ class RolDeComunicacionesTest(TestCase):
             comunicacion=self.comunicacion_remitida,
             accion="Remitido a Transaccion",
         ).exists())
+
+    def test_boton_remitir_marca_y_registra_historial(self):
+        self.client.force_login(self.admin_user)
+        r = self.client.post(reverse("home:remitir_transaccion"), {"ids[]": [self.comunicacion_admin.id]})
+        self.assertEqual(r.json()["cantidad"], 1)
+        self.comunicacion_admin.refresh_from_db()
+        self.assertTrue(self.comunicacion_admin.remitido_transaccion)
+        self.assertIsNotNone(self.comunicacion_admin.fecha_remision)
+        self.assertTrue(Historial.objects.filter(
+            comunicacion=self.comunicacion_admin, accion="Remitido a Transaccion").exists())
+
+    def test_solo_administrador_puede_remitir(self):
+        for usuario, url, campo in (
+            (self.operador_user, "home:remitir_transaccion", "ids[]"),
+            (self.transaccion_user, "home:remitir_a_transaccion", "remitidos"),
+        ):
+            self.client.force_login(usuario)
+            r = self.client.post(reverse(url), {campo: [self.comunicacion_admin.id]})
+            self.assertEqual(r.status_code, 403)
+        self.comunicacion_admin.refresh_from_db()
+        self.assertFalse(self.comunicacion_admin.remitido_transaccion)
 
     def test_transaccion_ve_solo_los_correos_remitidos_por_admin(self):
         self.client.force_login(self.transaccion_user)
@@ -908,3 +931,90 @@ class AvisosEntreUsuariosTest(TestCase):
         para, asunto = self._destinatarios(gmail)[-1]
         self.assertEqual(para, "oper@unal.edu.co")
         self.assertIn("firmado", asunto)
+
+
+
+@override_settings(MEDIA_ROOT=_MEDIA_PRUEBAS)
+class VerAdjuntoTest(TestCase):
+    def test_solo_quien_ve_la_comunicacion_descarga_el_adjunto(self):
+        from applications.comunicaciones.models import Adjunto
+        admin = User.objects.create_superuser("adm_adj", "a@test.com", "x")
+        operador = User.objects.create_user("oper_adj", "o@test.com", "x")
+        operador.groups.add(Group.objects.create(name="Operador"))
+        c = Comunicacion.objects.create(tipo="ENTRADA", fecha=timezone.now(), remitente="x@t.com",
+                                        asunto="Con adjunto", mensaje="m")
+        adj = Adjunto.objects.create(comunicacion=c, nombre="anexo.pdf", tamano=4, tipo="application/pdf",
+                                     archivo=SimpleUploadedFile("anexo.pdf", b"%PDF"))
+        url = reverse("home:ver_adjunto", args=[adj.id])
+        self.assertEqual(self.client.get(url).status_code, 302)  # sin sesión -> login
+        self.client.force_login(operador)
+        self.assertEqual(self.client.get(url).status_code, 404)  # no le fue delegada
+        self.client.force_login(admin)
+        r = self.client.get(url)
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(b"".join(r.streaming_content), b"%PDF")
+
+
+class DashboardYMenuPorRolTest(TestCase):
+    def setUp(self):
+        grupos = {n: Group.objects.create(name=n) for n in ("Administrador", "Consultor", "Operador", "Transaccion")}
+        def usuario(nombre, grupo):
+            u = User.objects.create_user(nombre, f"{nombre}@unal.edu.co", "x")
+            u.groups.add(grupos[grupo])
+            return u
+        self.admin = usuario("adm_d", "Administrador")
+        self.consultor = usuario("cons_d", "Consultor")
+        self.operador = usuario("oper_d", "Operador")
+        self.transaccion = usuario("tran_d", "Transaccion")
+        r_op = Responsable.objects.create(nombre="Oper", correo="oper_d@unal.edu.co", dependencia="D")
+        self.asignada = Comunicacion.objects.create(
+            tipo="ENTRADA", fecha=timezone.now(), remitente="x@t.com", asunto="Asignada al operador",
+            mensaje="m", radicado="RAD-T-201", estado="DELEGADO", responsable=r_op)
+        Comunicacion.objects.create(
+            tipo="ENTRADA", fecha=timezone.now(), remitente="y@t.com", asunto="Sin dueño",
+            mensaje="m", radicado="RAD-T-202", estado="RADICADO")
+        base = dict(fecha=timezone.localdate(), dirigido_a="D", funcionario_responsable="F",
+                    tipo_archivo="T", ubicacion="U")
+        Consecutivo.objects.create(consecutivo="N.1.014-0700-99", asunto="Borrador del operador",
+                                   estado_flujo="BORRADOR", usuario=self.operador, **base)
+        Consecutivo.objects.create(consecutivo="N.1.014-0701-99", asunto="Corregir esto",
+                                   estado_flujo="EN_TRAMITE", usuario=self.operador, **base)
+
+    def test_consultor_tiene_su_panel(self):
+        self.client.force_login(self.consultor)
+        r = self.client.get(reverse("home:dashboard"))
+        self.assertTemplateUsed(r, "home/dashboard_rol.html")
+        self.assertEqual(r.context["c_por_firmar"], 1)
+        self.assertEqual(r.context["c_en_tramite"], 1)
+        self.assertEqual(r.context["c_sin_asignar"], 1)
+        self.assertContains(r, "Borrador del operador")
+
+    def test_operador_tiene_su_panel(self):
+        self.client.force_login(self.operador)
+        r = self.client.get(reverse("home:dashboard"))
+        self.assertTemplateUsed(r, "home/dashboard_rol.html")
+        self.assertEqual(r.context["o_por_responder"], 1)
+        self.assertEqual(r.context["o_por_corregir"], 1)
+        self.assertEqual(r.context["o_en_borrador"], 1)
+        self.assertContains(r, "Asignada al operador")
+        self.assertNotContains(r, "Sin dueño")
+        self.assertContains(r, reverse("home:editar_consecutivo", args=[Consecutivo.objects.get(estado_flujo="EN_TRAMITE").id]))
+
+    def test_admin_y_transaccion_ven_el_dashboard_global(self):
+        for u in (self.admin, self.transaccion):
+            self.client.force_login(u)
+            self.assertTemplateUsed(self.client.get(reverse("home:dashboard")), "home/dashboard.html")
+
+    def test_enlace_entradas_segun_rol(self):
+        casos = {self.consultor: "home:entrada", self.operador: "home:entrada",
+                 self.admin: "home:entrada", self.transaccion: "home:entrada_tran"}
+        for usuario, destino in casos.items():
+            self.client.force_login(usuario)
+            r = self.client.get(reverse("home:salida"))
+            self.assertContains(r, f'href="{reverse(destino)}" class="item-link"', msg_prefix=usuario.username)
+            self.assertEqual(self.client.get(reverse(destino)).status_code, 200, usuario.username)
+
+    def test_reglas_solo_administrador(self):
+        for u, esperado in ((self.consultor, 403), (self.operador, 403), (self.admin, 200)):
+            self.client.force_login(u)
+            self.assertEqual(self.client.get(reverse("home:reglas")).status_code, esperado, u.username)

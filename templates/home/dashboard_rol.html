@@ -1,0 +1,261 @@
+{% extends 'base.html' %}
+
+{% block title %}Mi panel{% endblock %}
+
+{% block content %}
+
+<div class="container-fluid py-3">
+
+    <div class="mb-4">
+        <h2 class="mb-1">Hola, {{ request.user.get_full_name|default:request.user.username }}</h2>
+        <p class="text-muted mb-0">Esto es lo que tiene pendiente hoy, {% now "j \d\e F" %}.</p>
+    </div>
+
+    {% if es_consultor_panel %}
+    <!-- ===================================================== -->
+    <!-- CONSULTOR                                             -->
+    <!-- ===================================================== -->
+    <h5 class="seccion-titulo"><span class="material-symbols-outlined" translate="no">verified</span> Revisión y firma</h5>
+
+    <div class="kpis mb-4">
+        <a class="kpi {% if c_por_firmar %}kpi-accion{% endif %}" href="{% url 'home:consulta_consecutivos' %}">
+            <span class="kpi-valor">{{ c_por_firmar }}</span>
+            <span class="kpi-texto">Por revisar y firmar</span>
+        </a>
+        <a class="kpi" href="{% url 'home:consulta_consecutivos' %}">
+            <span class="kpi-valor">{{ c_en_tramite }}</span>
+            <span class="kpi-texto">Con observaciones (esperando corrección)</span>
+        </a>
+        <a class="kpi" href="{% url 'home:salida' %}">
+            <span class="kpi-valor">{{ c_firmados_mes }}</span>
+            <span class="kpi-texto">Firmados este mes</span>
+        </a>
+        <a class="kpi" href="{% url 'home:entrada' %}">
+            <span class="kpi-valor">{{ c_radicados_hoy }}</span>
+            <span class="kpi-texto">Radicados hoy</span>
+        </a>
+        <a class="kpi {% if c_sin_asignar %}kpi-alerta{% endif %}" href="{% url 'home:bandeja_respuesta' %}?filtro=todas">
+            <span class="kpi-valor">{{ c_sin_asignar }}</span>
+            <span class="kpi-texto">Radicados sin asignar</span>
+        </a>
+        <a class="kpi {% if c_alertas_total %}kpi-peligro{% endif %}" href="{% url 'home:entrada' %}">
+            <span class="kpi-valor">{{ c_alertas_total }}</span>
+            <span class="kpi-texto">Plazos vencidos o por vencer</span>
+        </a>
+    </div>
+
+    <div class="row g-4 mb-5">
+        <div class="col-lg-6">
+            <div class="panel">
+                <div class="panel-titulo">
+                    Por revisar y firmar
+                    <a href="{% url 'home:consulta_consecutivos' %}" class="small">Ver todos</a>
+                </div>
+                {% for c in c_lista_por_firmar %}
+                    <div class="fila">
+                        <span class="chip chip-gris">{{ c.consecutivo }}</span>
+                        <div class="flex-grow-1 overflow-hidden">
+                            <div class="text-truncate">{{ c.asunto }}</div>
+                            <small class="text-muted">
+                                {% if c.comunicacion %}Respuesta a {{ c.comunicacion.radicado|default:"radicado" }} · {% endif %}
+                                elaboró {{ c.usuario.get_full_name|default:c.usuario.username|default:c.funcionario_responsable }}
+                                · {{ c.fecha_creacion|timesince }}
+                            </small>
+                        </div>
+                    </div>
+                {% empty %}
+                    <div class="vacio"><span class="material-symbols-outlined" translate="no">task_alt</span> No hay documentos esperando su firma.</div>
+                {% endfor %}
+            </div>
+        </div>
+
+        <div class="col-lg-6">
+            <div class="panel">
+                <div class="panel-titulo">
+                    {% if c_alertas %}Plazos vencidos o por vencer{% else %}Últimos radicados{% endif %}
+                    <a href="{% url 'home:entrada' %}" class="small">Ir a Entradas</a>
+                </div>
+                {% if c_alertas %}
+                    {% for a in c_alertas %}
+                        <a class="fila fila-link" href="{% url 'home:bandeja_respuesta' %}?filtro=todas&entrada_id={{ a.comunicacion_id }}">
+                            {% if a.color_semaforo == "ROJO" %}
+                                <span class="chip chip-rojo">{% if a.dias_restantes < 0 %}Vencida{% else %}Vence hoy{% endif %}</span>
+                            {% else %}
+                                <span class="chip chip-amarillo">{{ a.dias_restantes }} día{{ a.dias_restantes|pluralize }}</span>
+                            {% endif %}
+                            <div class="flex-grow-1 overflow-hidden">
+                                <div class="text-truncate">{{ a.comunicacion.radicado|default:"Sin radicado" }} · {{ a.comunicacion.asunto }}</div>
+                                <small class="text-muted">{{ a.regla.nombre }} · vence {{ a.fecha_vencimiento|date:"d/m/Y" }}</small>
+                            </div>
+                        </a>
+                    {% endfor %}
+                {% else %}
+                    {% for e in c_ultimos_radicados %}
+                        <a class="fila fila-link" href="{% url 'home:bandeja_respuesta' %}?filtro=todas&entrada_id={{ e.id }}">
+                            <span class="chip chip-verde">{{ e.radicado }}</span>
+                            <div class="flex-grow-1 overflow-hidden">
+                                <div class="text-truncate">{{ e.asunto|default:"(Sin asunto)" }}</div>
+                                <small class="text-muted">
+                                    {% if e.responsable %}{{ e.responsable.nombre }}{% else %}Sin asignar{% endif %}
+                                    · {{ e.fecha|date:"d/m/Y H:i" }}
+                                </small>
+                            </div>
+                        </a>
+                    {% empty %}
+                        <div class="vacio">Aún no hay radicados.</div>
+                    {% endfor %}
+                {% endif %}
+            </div>
+        </div>
+    </div>
+    {% endif %}
+
+    {% if es_operador_panel %}
+    <!-- ===================================================== -->
+    <!-- OPERADOR                                              -->
+    <!-- ===================================================== -->
+    <h5 class="seccion-titulo"><span class="material-symbols-outlined" translate="no">forward_to_inbox</span> Mis radicados</h5>
+
+    <div class="kpis mb-4">
+        <a class="kpi {% if o_por_responder %}kpi-accion{% endif %}" href="{% url 'home:bandeja_respuesta' %}">
+            <span class="kpi-valor">{{ o_por_responder }}</span>
+            <span class="kpi-texto">Asignados por responder</span>
+        </a>
+        <a class="kpi {% if o_por_corregir %}kpi-alerta{% endif %}" href="{% url 'home:consulta_consecutivos' %}">
+            <span class="kpi-valor">{{ o_por_corregir }}</span>
+            <span class="kpi-texto">Con observaciones por corregir</span>
+        </a>
+        <a class="kpi" href="{% url 'home:consulta_consecutivos' %}">
+            <span class="kpi-valor">{{ o_en_borrador }}</span>
+            <span class="kpi-texto">Esperando firma del Consultor</span>
+        </a>
+        <a class="kpi" href="{% url 'home:salida' %}">
+            <span class="kpi-valor">{{ o_enviados_mes }}</span>
+            <span class="kpi-texto">Respuestas enviadas este mes</span>
+        </a>
+    </div>
+
+    <div class="row g-4">
+        <div class="col-lg-7">
+            <div class="panel">
+                <div class="panel-titulo">
+                    Radicados asignados por responder
+                    <a href="{% url 'home:bandeja_respuesta' %}" class="small">Responder</a>
+                </div>
+                {% for e in o_lista_por_responder %}
+                    <a class="fila fila-link" href="{% url 'home:bandeja_respuesta' %}?entrada_id={{ e.id }}">
+                        <span class="chip chip-verde">{{ e.radicado|default:"Sin radicado" }}</span>
+                        <div class="flex-grow-1 overflow-hidden">
+                            <div class="text-truncate">{{ e.asunto|default:"(Sin asunto)" }}</div>
+                            <small class="text-muted">{{ e.remitente }} · recibido {{ e.fecha|date:"d/m/Y" }}</small>
+                        </div>
+                        {% with alerta=e.alertas_bandeja.0 %}
+                            {% if alerta %}
+                                {% if alerta.color_semaforo == "ROJO" %}
+                                    <span class="chip chip-rojo">{% if alerta.dias_restantes < 0 %}Vencida{% else %}Vence hoy{% endif %}</span>
+                                {% elif alerta.color_semaforo == "AMARILLO" %}
+                                    <span class="chip chip-amarillo">{{ alerta.dias_restantes }} día{{ alerta.dias_restantes|pluralize }}</span>
+                                {% else %}
+                                    <span class="chip chip-gris">{{ alerta.dias_restantes }} días</span>
+                                {% endif %}
+                            {% endif %}
+                        {% endwith %}
+                    </a>
+                {% empty %}
+                    <div class="vacio"><span class="material-symbols-outlined" translate="no">task_alt</span> No tiene radicados pendientes por responder.</div>
+                {% endfor %}
+            </div>
+        </div>
+
+        <div class="col-lg-5">
+            <div class="panel">
+                <div class="panel-titulo">
+                    Mis respuestas en curso
+                    <a href="{% url 'home:consulta_consecutivos' %}" class="small">Mis consecutivos</a>
+                </div>
+                {% for c in o_mis_respuestas %}
+                    <div class="fila">
+                        <span class="chip {% if c.estado_flujo == 'EN_TRAMITE' %}chip-amarillo{% else %}chip-gris{% endif %}">{{ c.consecutivo }}</span>
+                        <div class="flex-grow-1 overflow-hidden">
+                            <div class="text-truncate">{{ c.asunto }}</div>
+                            <small class="text-muted">
+                                {% if c.estado_flujo == "EN_TRAMITE" %}Tiene observaciones: corríjalo{% else %}Esperando firma{% endif %}
+                            </small>
+                        </div>
+                        {% if c.estado_flujo == "EN_TRAMITE" %}
+                            <a href="{% url 'home:editar_consecutivo' c.id %}" class="btn btn-sm btn-outline-primary">Corregir</a>
+                        {% endif %}
+                    </div>
+                {% empty %}
+                    <div class="vacio">No tiene respuestas en curso.</div>
+                {% endfor %}
+            </div>
+        </div>
+    </div>
+    {% endif %}
+
+</div>
+
+{% include "home/partials/auto_actualizar.html" %}
+
+<style>
+.seccion-titulo {
+    display: flex; align-items: center; gap: .4rem;
+    font-weight: 700; margin-bottom: .9rem;
+}
+.kpis {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+    gap: 1rem;
+}
+.kpi {
+    display: flex; flex-direction: column; gap: .25rem;
+    padding: 1rem 1.1rem;
+    border-radius: .75rem;
+    background: #fff;
+    border: 1px solid #e3e6ea;
+    border-top: 4px solid #adb5bd;
+    color: inherit; text-decoration: none;
+    transition: box-shadow .15s;
+}
+.kpi:hover { box-shadow: 0 4px 14px rgba(0,0,0,.08); color: inherit; }
+.kpi-valor { font-size: 2rem; font-weight: 700; line-height: 1; }
+.kpi-texto { font-size: .85rem; color: #6c757d; }
+.kpi-accion { border-top-color: #198754; }
+.kpi-accion .kpi-valor { color: #198754; }
+.kpi-alerta { border-top-color: #fd7e14; }
+.kpi-alerta .kpi-valor { color: #b85c00; }
+.kpi-peligro { border-top-color: #dc3545; }
+.kpi-peligro .kpi-valor { color: #b02a37; }
+.panel {
+    background: #fff;
+    border: 1px solid #e3e6ea;
+    border-radius: .75rem;
+    padding: 1rem 1.1rem;
+    height: 100%;
+}
+.panel-titulo {
+    display: flex; justify-content: space-between; align-items: baseline;
+    font-weight: 700; margin-bottom: .5rem;
+}
+.fila {
+    display: flex; align-items: center; gap: .75rem;
+    padding: .6rem 0;
+    border-top: 1px solid #f1f3f5;
+    color: inherit; text-decoration: none;
+}
+.fila:first-of-type { border-top: 0; }
+.fila-link:hover { background: #f6f9f3; color: inherit; }
+.vacio { display: flex; align-items: center; gap: .4rem; color: #6c757d; padding: .75rem 0; }
+.chip {
+    display: inline-flex; align-items: center;
+    padding: 2px 8px; border-radius: 10px;
+    font-size: .75rem; font-weight: 700; white-space: nowrap;
+}
+.chip-verde { background: #d1e7dd; color: #0a3622; }
+.chip-gris { background: #e9ecef; color: #495057; }
+.chip-amarillo { background: #fff3cd; color: #664d03; }
+.chip-rojo { background: #dc3545; color: #fff; }
+</style>
+
+{% endblock %}

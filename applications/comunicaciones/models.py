@@ -81,7 +81,7 @@ class ReglaAlerta(models.Model):
     plazo_dias = models.PositiveIntegerField(
         help_text="Plazo en días calendario contado desde la recepción."
     )
-    dias_prta = models.PositiveIntegerField(
+    dias_alerta = models.PositiveIntegerField(
         default=3,
         help_text="Días restantes a partir de los cuales el semáforo se muestra amarillo.",
     )
@@ -240,12 +240,6 @@ class Comunicacion(models.Model):
     fecha_remision = models.DateTimeField(
     null=True,
     blank=True
-)
-
-    prioridad = models.CharField(
-    max_length=20,
-    choices=PRIORIDAD,
-    default="NORMAL"
 )
 
     ESTADO_FLUJO = (

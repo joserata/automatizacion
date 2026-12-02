@@ -27,6 +27,11 @@ urlpatterns = [
         name="entrada",
     ),
     path(
+        "adjuntos/<int:adjunto_id>/",
+        views.ver_adjunto,
+        name="ver_adjunto",
+    ),
+    path(
         "entrada/novedades/",
         views.novedades_entradas,
         name="novedades_entradas",

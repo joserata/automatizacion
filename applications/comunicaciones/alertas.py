@@ -4,6 +4,8 @@ import re
 import unicodedata
 from datetime import timedelta
 
+from django.utils import timezone
+
 from .models import Alerta, ReglaAlerta
 
 
@@ -34,6 +36,11 @@ def crear_alertas_para_comunicacion(comunicacion):
             comunicacion=comunicacion,
             regla=regla,
             defaults={
-                "fecha_vencimiento": comunicacion.fecha_recepcion.date() + timedelta(days=regla.plazo_dias),
+                # Fecha en hora de Colombia: con .date() sobre la hora UTC, un
+                # correo recibido después de las 7 p. m. ganaba un día de plazo.
+                "fecha_vencimiento": (
+                    timezone.localdate(comunicacion.fecha_recepcion)
+                    + timedelta(days=regla.plazo_dias)
+                ),
             },
         )

@@ -233,7 +233,7 @@
 
                         </li>
                         <li class="nav-item">
-                            <a class="nav-link active" aria-current="page" href="#">
+                            <a class="nav-link active" aria-current="page" href="{% url 'home:dashboard' %}">
                                 <span class="material-symbols-outlined" translate='no'>home</span>
                                 Inicio
                             </a>
@@ -312,9 +312,7 @@
 {% endif %}
 
 <!-- TABLERO DE CONTROL -->
-{% if request.user.groups.all %}
-    {% for grupo in request.user.groups.all %}
-        {% if grupo.name == "Consultor" %}
+{% if es_consultor or request.user.is_superuser %}
 
         <div class="section">
 
@@ -347,8 +345,6 @@
 
         </div>
 
-        {% endif %}
-    {% endfor %}
 {% endif %}
 <!-- TRANSACCIONES -->
 <div class="section">
@@ -356,10 +352,10 @@
 
     <div class="items">
 
-        {% if request.user.is_superuser or request.user.groups.all.0.name == "Administrador" or request.user.groups.all.0.name == "Operador" %}
-            <a href="{% url 'home:entrada' %}" class="item-link">
-        {% else %}
+        {% if es_transaccion and not es_administrador and not es_operador and not es_consultor %}
             <a href="{% url 'home:entrada_tran' %}" class="item-link">
+        {% else %}
+            <a href="{% url 'home:entrada' %}" class="item-link">
         {% endif %}
                 <div class="item">
                     <span class="material-symbols-outlined icon" translate="no">mail</span>
@@ -420,7 +416,7 @@
 
 </a>
 
-{% if request.user.is_superuser %}
+{% if es_administrador %}
 
 <a href="{% url 'home:consecutivos_admin' %}" class="item-link">
 
@@ -444,7 +440,7 @@
 </div>
 
 <!-- ACCIONES -->
-{% if request.user.is_superuser %}
+{% if es_administrador %}
 
 <div class="section">
 
@@ -520,7 +516,7 @@
                         <span class="material-symbols-outlined" translate="no">menu</span>
                     </button>
                     <ol class="breadcrumb m-0">
-                        <li class="breadcrumb-item"><a href="#">Inicio</a></li>
+                        <li class="breadcrumb-item"><a href="{% url 'home:dashboard' %}">Inicio</a></li>
                     </ol>
                 </nav>
                 <div class="d-flex flex-column gap-4 flex-grow-1 bg-neutral-100 rounded-5">
