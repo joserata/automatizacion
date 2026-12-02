@@ -72,6 +72,7 @@ TEMPLATES = [
 
                 # NUEVO
                 "applications.usuarios.context_processors.grupos",
+                "applications.home.context_processors.avisos",
             ],
         },
     },
@@ -163,13 +164,28 @@ import os
 
 MEDIA_URL = "/media/"
 MEDIA_ROOT = BASE_DIR / "media"
+
+# Al ejecutar "manage.py test" nada debe tocar los archivos ni las cuentas
+# reales: los PDF van a una carpeta temporal y Gmail/Drive quedan bloqueados
+# (las pruebas que los necesitan los simulan con mock).
+import sys as _sys
+import tempfile as _tempfile
+
+EN_PRUEBAS = len(_sys.argv) > 1 and _sys.argv[1] == "test"
+if EN_PRUEBAS:
+    MEDIA_ROOT = Path(_tempfile.mkdtemp(prefix="sges_media_pruebas_"))
 GMAIL_ACCOUNT = os.getenv("GMAIL_ACCOUNT", "dned_gitest01@unal.edu.co").lower()
 # La bandeja de entrada solo muestra lo sincronizado desde que se conectó la
 # cuenta actual. Vacío = mostrar todo el historial.
 GMAIL_ACCOUNT_DESDE = os.getenv("GMAIL_ACCOUNT_DESDE", "2026-11-26T17:30:00-05:00")
+# Avisos por correo entre usuarios (borrador por firmar, observaciones,
+# corrección, firma). Apagado hasta que los usuarios tengan su correo real
+# en su perfil: hoy tienen correos de ejemplo (admin@gmail.com, etc.).
+AVISOS_POR_CORREO = os.getenv("AVISOS_POR_CORREO", "false").lower() == "true"
 GMAIL_CREDENTIALS_FILE = BASE_DIR / "config" / "google_client_secret.json"
 GMAIL_TOKEN_FILE = BASE_DIR / "config" / "google_token.json"
 GMAIL_AUTO_SYNC_ENABLED = os.getenv("GMAIL_AUTO_SYNC_ENABLED", "true").lower() == "true"
-GMAIL_AUTO_SYNC_INTERVAL = int(os.getenv("GMAIL_AUTO_SYNC_INTERVAL", "300"))
+# Cada cuántos segundos se revisa Gmail automáticamente (mínimo 60).
+GMAIL_AUTO_SYNC_INTERVAL = int(os.getenv("GMAIL_AUTO_SYNC_INTERVAL", "60"))
 LANGUAGE_CODE = "es-co"
 TIME_ZONE = "America/Bogota"

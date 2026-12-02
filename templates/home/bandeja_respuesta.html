@@ -1,0 +1,780 @@
+{% extends "base.html" %}
+{% load static %}
+
+{% block content %}
+
+<div class="bandeja-wrap">
+
+    <!-- ===================================================== -->
+    <!-- PANEL IZQUIERDO: BANDEJA DE ENTRADA                   -->
+    <!-- ===================================================== -->
+    <aside class="bandeja-lista">
+
+        <div class="bandeja-lista-head">
+            <h5 class="fw-bold mb-2">
+                <i class="bi bi-inbox"></i> Bandeja de entrada
+            </h5>
+
+            <form method="get" class="mb-2">
+                <input type="hidden" name="filtro" value="{{ filtro }}">
+                <div class="input-group input-group-sm">
+                    <span class="input-group-text"><i class="bi bi-search"></i></span>
+                    <input type="text" name="q" value="{{ q }}" class="form-control"
+                           placeholder="Radicado, asunto o remitente">
+                </div>
+            </form>
+
+            <div class="btn-group btn-group-sm bandeja-filtros" role="group">
+                <a href="?filtro=pendientes&q={{ q|urlencode }}"
+                   class="btn {% if filtro == 'pendientes' %}btn-primary{% else %}btn-outline-primary{% endif %}">
+                    Por responder
+                </a>
+                <a href="?filtro=respondidas&q={{ q|urlencode }}"
+                   class="btn {% if filtro == 'respondidas' %}btn-primary{% else %}btn-outline-primary{% endif %}">
+                    Respondidas
+                </a>
+                <a href="?filtro=todas&q={{ q|urlencode }}"
+                   class="btn {% if filtro == 'todas' %}btn-primary{% else %}btn-outline-primary{% endif %}">
+                    Todas
+                </a>
+            </div>
+        </div>
+
+        <div class="bandeja-items">
+            {% for correo in entradas %}
+            <a href="?filtro={{ filtro }}&q={{ q|urlencode }}&entrada_id={{ correo.id }}"
+               class="bandeja-item {% if seleccionada and seleccionada.id == correo.id %}activa{% endif %}">
+
+                <div class="bandeja-avatar">{{ correo.remitente|slice:":2"|upper }}</div>
+
+                <div class="flex-grow-1 overflow-hidden">
+                    <div class="d-flex justify-content-between align-items-start gap-2">
+                        <strong class="text-truncate">
+                            {{ correo.radicado|default:"Sin radicado" }}
+                        </strong>
+                        <small class="text-muted text-nowrap">{{ correo.fecha|date:"d/m/Y" }}</small>
+                    </div>
+
+                    <div class="small text-truncate">{{ correo.remitente }}</div>
+                    <div class="small text-muted text-truncate">
+                        {{ correo.asunto|default:"(Sin asunto)" }}
+                    </div>
+
+                    <div class="mt-1 d-flex flex-wrap gap-1">
+                        {% if correo.consecutivo %}
+                            <span class="chip chip-verde">
+                                <i class="bi bi-reply-fill"></i> {{ correo.consecutivo }}
+                            </span>
+                        {% else %}
+                            <span class="chip chip-gris">{{ correo.get_estado_display }}</span>
+                        {% endif %}
+
+                        {% with alerta=correo.alertas_bandeja.0 %}
+                            {% if alerta and not correo.consecutivo %}
+                                {% if alerta.color_semaforo == "ROJO" %}
+                                    <span class="chip chip-rojo">
+                                        {% if alerta.dias_restantes < 0 %}Vencida{% else %}Vence hoy{% endif %}
+                                    </span>
+                                {% elif alerta.color_semaforo == "AMARILLO" %}
+                                    <span class="chip chip-amarillo">{{ alerta.dias_restantes }} día{{ alerta.dias_restantes|pluralize }}</span>
+                                {% elif alerta.color_semaforo == "VERDE" %}
+                                    <span class="chip chip-gris">{{ alerta.dias_restantes }} día{{ alerta.dias_restantes|pluralize }}</span>
+                                {% endif %}
+                            {% endif %}
+                        {% endwith %}
+
+                        {% if not correo.responsable_id %}
+                            <span class="chip chip-rojo-suave">
+                                <i class="bi bi-person-x"></i> Sin asignar
+                            </span>
+                        {% endif %}
+
+                        {% if correo.tiene_adjuntos %}
+                            <i class="bi bi-paperclip text-primary"></i>
+                        {% endif %}
+                    </div>
+                </div>
+            </a>
+            {% empty %}
+            <div class="text-center text-muted p-4">
+                <i class="bi bi-inbox fs-1 d-block mb-2"></i>
+                No hay comunicaciones en esta vista.
+            </div>
+            {% endfor %}
+        </div>
+    </aside>
+
+
+    <!-- ===================================================== -->
+    <!-- PANEL DERECHO: QUÉ ESTOY RESPONDIENDO + FORMULARIO    -->
+    <!-- ===================================================== -->
+    <section class="bandeja-detalle">
+
+        {% if seleccionada %}
+
+            <!-- ¿Qué está respondiendo? -->
+            <div class="respondiendo-card mb-4">
+                <div class="respondiendo-label">
+                    <i class="bi bi-reply-fill"></i> Está respondiendo a
+                </div>
+
+                <div class="d-flex justify-content-between align-items-start flex-wrap gap-2">
+                    <div>
+                        <h4 class="fw-bold mb-1">
+                            {{ seleccionada.radicado|default:"Comunicación sin radicado" }}
+                        </h4>
+                        <div class="fs-6">{{ seleccionada.asunto|default:"(Sin asunto)" }}</div>
+                    </div>
+
+                    <div class="d-flex gap-2">
+                        {% if seleccionada.drive_url %}
+                        <a href="{{ seleccionada.drive_url }}" target="_blank" rel="noopener noreferrer"
+                           class="btn btn-sm btn-danger">
+                            <i class="bi bi-file-earmark-pdf"></i> Ver radicado PDF
+                        </a>
+                        {% endif %}
+                        <a href="{% url 'home:consecutivo_consultor' %}?entrada_id={{ seleccionada.id }}"
+                           class="btn btn-sm btn-outline-secondary" title="Abrir en pantalla completa">
+                            <i class="bi bi-box-arrow-up-right"></i>
+                        </a>
+                    </div>
+                </div>
+
+                <table class="table table-sm table-borderless mt-3 mb-2 respondiendo-tabla">
+                    <tr><th>De</th><td>{{ seleccionada.remitente }}</td></tr>
+                    <tr><th>Fecha</th><td>{{ seleccionada.fecha|date:"d/m/Y H:i" }}</td></tr>
+                    <tr><th>Delegado a</th><td>
+                        {% if seleccionada.responsable %}
+                            {{ seleccionada.responsable.nombre }}
+                        {% else %}
+                            <span class="text-danger fw-semibold">Sin asignar</span>
+                        {% endif %}
+                        {% for a in asignaciones_activas %}
+                            {% if a.responsable_id != seleccionada.responsable_id %}
+                                <span class="text-muted">· {{ a.responsable.nombre }}</span>
+                            {% endif %}
+                        {% endfor %}
+                        {% if puede_delegar %}
+                            <button type="button" class="btn btn-link btn-sm p-0 ms-2 align-baseline"
+                                    onclick="abrirDelegacion('{% if seleccionada.responsable %}reasignar{% else %}asignar{% endif %}')">
+                                {% if seleccionada.responsable %}Reasignar{% else %}Asignar{% endif %}
+                            </button>
+                        {% endif %}
+                    </td></tr>
+                    <tr><th>Estado</th><td>{{ seleccionada.get_estado_display }}</td></tr>
+                </table>
+
+                {% if seleccionada.consecutivo %}
+                <div class="border border-warning bg-warning-subtle rounded px-3 py-2 mb-2 small">
+                    <i class="bi bi-exclamation-triangle"></i>
+                    Esta comunicación ya fue respondida con el consecutivo
+                    <strong>{{ seleccionada.consecutivo }}</strong>.
+                    Si genera otro, quedará asociado como nueva respuesta.
+                </div>
+                {% endif %}
+
+                <details>
+                    <summary class="small fw-semibold">Ver mensaje original
+                        {% with n=seleccionada.adjuntos.all|length %}{% if n %}· {{ n }} adjunto{{ n|pluralize }}{% endif %}{% endwith %}
+                    </summary>
+                    <div class="mensaje-original mt-2">{{ seleccionada.mensaje|striptags|linebreaksbr }}</div>
+
+                    {% if seleccionada.adjuntos.all %}
+                    <div class="mt-2 d-flex flex-wrap gap-2">
+                        {% for adj in seleccionada.adjuntos.all %}
+                            {% if adj.archivo %}
+                            <a href="{{ adj.archivo.url }}" target="_blank" rel="noopener noreferrer"
+                               class="btn btn-sm btn-light border">
+                                <i class="bi bi-paperclip"></i> {{ adj.nombre }}
+                            </a>
+                            {% endif %}
+                        {% endfor %}
+                    </div>
+                    {% endif %}
+                </details>
+            </div>
+
+            {% if respuestas %}
+            <!-- Respuestas ya generadas para este radicado -->
+            <div class="respuestas-box mb-4">
+                <h6 class="fw-bold mb-2"><i class="bi bi-file-earmark-text"></i> Respuestas de este radicado</h6>
+                {% for r in respuestas %}
+                <div class="respuesta-item">
+                    <div class="flex-grow-1">
+                        <span class="chip chip-verde">{{ r.consecutivo }}</span>
+                        {% if r.estado_flujo == "AUTORIZADO" %}
+                            <span class="chip chip-verde"><i class="bi bi-pen"></i> Firmado{% if r.firmado_por %} por {{ r.firmado_por.get_full_name|default:r.firmado_por.username }}{% endif %}</span>
+                        {% elif r.estado_flujo == "EN_TRAMITE" %}
+                            <span class="chip chip-amarillo"><i class="bi bi-chat-left-text"></i> Con observaciones: debe corregirse</span>
+                        {% else %}
+                            <span class="chip chip-gris"><i class="bi bi-hourglass-split"></i> Borrador: espera revisión y firma</span>
+                        {% endif %}
+                        {% if r.fecha_envio %}
+                            <span class="chip chip-verde"><i class="bi bi-envelope-check"></i> Enviado a {{ r.correo_destinatario }}</span>
+                        {% elif r.enviar_correo %}
+                            <span class="small text-muted ms-1">Se enviará a {{ r.correo_destinatario }} al firmar</span>
+                        {% endif %}
+                        <div class="small text-muted mt-1">
+                            {{ r.asunto }} · elaboró {{ r.usuario.get_full_name|default:r.usuario.username|default:r.funcionario_responsable }}
+                        </div>
+                    </div>
+                    <div class="d-flex gap-2 flex-shrink-0">
+                        {% if r.estado_flujo != "AUTORIZADO" %}
+                            <a href="{% url 'home:editar_consecutivo' r.id %}" class="btn btn-sm btn-outline-primary">
+                                <i class="bi bi-pencil"></i> Editar
+                            </a>
+                        {% endif %}
+                        <a href="{% url 'home:consulta_consecutivos' %}" class="btn btn-sm btn-outline-secondary">
+                            {% if puede_firmar and r.estado_flujo != "AUTORIZADO" %}Revisar y firmar{% else %}Ver en Mis consecutivos{% endif %}
+                        </a>
+                    </div>
+                </div>
+                {% endfor %}
+            </div>
+            {% endif %}
+
+            {% if respuesta_en_curso %}
+            <button type="button" class="btn btn-outline-secondary btn-sm mb-3" id="btnOtraRespuesta"
+                    onclick="document.getElementById('bloqueNuevaRespuesta').hidden = false; this.remove();">
+                <i class="bi bi-plus-circle"></i> Crear otra respuesta para este radicado
+            </button>
+            {% endif %}
+            <div id="bloqueNuevaRespuesta" {% if respuesta_en_curso %}hidden{% endif %}>
+                <h5 class="fw-bold mb-3">
+                    {% if respuestas %}Nueva respuesta{% else %}Respuesta{% endif %} · consecutivo <span class="text-primary">{{ siguiente_consecutivo }}</span>
+                </h5>
+
+                {% include "home/partials/form_consecutivo.html" %}
+            </div>
+
+        {% else %}
+
+            <div class="vacio">
+                <i class="bi bi-arrow-left-circle"></i>
+                <h5 class="fw-bold mt-3">Seleccione una comunicación</h5>
+                <p class="text-muted mb-0">
+                    Elija un radicado de la bandeja de la izquierda para ver de qué se trata
+                    y crear su respuesta con consecutivo.
+                </p>
+            </div>
+
+        {% endif %}
+
+    </section>
+
+</div>
+
+{% if puede_delegar %}
+<!-- ===================================================== -->
+<!-- MENÚ FLOTANTE DE DELEGACIÓN                           -->
+<!-- ===================================================== -->
+<div class="fab-delegar" id="fabDelegar">
+    <div class="fab-opciones">
+        <button type="button" class="fab-opcion" onclick="abrirDelegacion('asignar')">
+            <span class="fab-etiqueta">Asignar sin responsable</span>
+            <span class="fab-mini fab-azul">
+                <i class="bi bi-person-plus-fill"></i>
+                {% if sin_asignar %}<span class="fab-contador">{{ sin_asignar|length }}</span>{% endif %}
+            </span>
+        </button>
+        <button type="button" class="fab-opcion" onclick="abrirDelegacion('reasignar')">
+            <span class="fab-etiqueta">Reasignar a otra persona</span>
+            <span class="fab-mini fab-naranja"><i class="bi bi-arrow-left-right"></i></span>
+        </button>
+    </div>
+    <button type="button" class="fab-principal" id="fabPrincipal"
+            aria-expanded="false" aria-label="Opciones de delegación" title="Delegar">
+        <i class="bi bi-people-fill icono-cerrado"></i>
+        <i class="bi bi-x-lg icono-abierto"></i>
+    </button>
+</div>
+
+<div class="modal fade" id="modalDelegar" tabindex="-1" aria-labelledby="tituloDelegar" aria-hidden="true">
+    <div class="modal-dialog modal-lg modal-dialog-centered modal-dialog-scrollable">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title fw-bold" id="tituloDelegar">
+                    <i class="bi bi-people-fill"></i> Delegar comunicaciones
+                </h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Cerrar"></button>
+            </div>
+
+            <div class="modal-body">
+                <ul class="nav nav-pills nav-fill mb-3" role="tablist">
+                    <li class="nav-item" role="presentation">
+                        <button class="nav-link" id="tab-asignar" data-bs-toggle="pill"
+                                data-bs-target="#panel-asignar" type="button" role="tab">
+                            <i class="bi bi-person-plus-fill"></i> Asignar
+                            {% if sin_asignar %}<span class="chip chip-rojo ms-1">{{ sin_asignar|length }}</span>{% endif %}
+                        </button>
+                    </li>
+                    <li class="nav-item" role="presentation">
+                        <button class="nav-link" id="tab-reasignar" data-bs-toggle="pill"
+                                data-bs-target="#panel-reasignar" type="button" role="tab">
+                            <i class="bi bi-arrow-left-right"></i> Reasignar
+                        </button>
+                    </li>
+                </ul>
+
+                <div class="tab-content">
+
+                    <!-- ASIGNAR: comunicaciones sin responsable -->
+                    <div class="tab-pane fade" id="panel-asignar" role="tabpanel">
+                        <form method="post" action="{% url 'home:delegar_bandeja' %}" id="formAsignar">
+                            {% csrf_token %}
+                            <input type="hidden" name="modo" value="asignar">
+                            <input type="hidden" name="next" value="{{ volver_url }}">
+
+                            {% if sin_asignar %}
+                                <div class="d-flex justify-content-between align-items-center mb-2">
+                                    <span class="small text-muted">Seleccione una o varias comunicaciones sin responsable:</span>
+                                    <div class="form-check m-0">
+                                        <input class="form-check-input" type="checkbox" id="asignarTodas">
+                                        <label class="form-check-label small" for="asignarTodas">Todas</label>
+                                    </div>
+                                </div>
+                                <div class="lista-delegar mb-3">
+                                    {% for c in sin_asignar %}
+                                    <label class="item-delegar">
+                                        <input class="form-check-input mt-1 check-asignar" type="checkbox"
+                                               name="comunicacion_ids" value="{{ c.id }}"
+                                               {% if seleccionada and seleccionada.id == c.id %}checked{% endif %}>
+                                        <span class="flex-grow-1 overflow-hidden">
+                                            <strong>{{ c.radicado|default:"Sin radicado" }}</strong>
+                                            <small class="text-muted ms-1">{{ c.fecha|date:"d/m/Y" }}</small><br>
+                                            <span class="small text-truncate d-block">{{ c.asunto|default:"(Sin asunto)" }}</span>
+                                            <span class="small text-muted text-truncate d-block">{{ c.remitente }}</span>
+                                        </span>
+                                    </label>
+                                    {% endfor %}
+                                </div>
+
+                                <div class="row g-3">
+                                    <div class="col-md-6">
+                                        <label class="form-label fw-semibold" for="asignarResponsable">Asignar a</label>
+                                        <select name="responsable_id" id="asignarResponsable" class="form-select" required>
+                                            <option value="">-- Seleccione --</option>
+                                            {% for r in responsables %}
+                                            <option value="{{ r.id }}">{{ r.nombre }}{% if r.dependencia %} · {{ r.dependencia }}{% endif %}</option>
+                                            {% endfor %}
+                                        </select>
+                                    </div>
+                                    <div class="col-md-6">
+                                        <label class="form-label fw-semibold" for="asignarObs">Observación <span class="text-muted fw-normal">(opcional)</span></label>
+                                        <input type="text" name="observacion" id="asignarObs" class="form-control"
+                                               placeholder="Instrucción para el responsable">
+                                    </div>
+                                </div>
+                            {% else %}
+                                <div class="text-center text-muted py-4">
+                                    <i class="bi bi-check2-circle fs-1 d-block mb-2 text-success"></i>
+                                    Todas las comunicaciones tienen responsable.
+                                </div>
+                            {% endif %}
+                        </form>
+                    </div>
+
+                    <!-- REASIGNAR -->
+                    <div class="tab-pane fade" id="panel-reasignar" role="tabpanel">
+                        <form method="post" action="{% url 'home:delegar_bandeja' %}" id="formReasignar">
+                            {% csrf_token %}
+                            <input type="hidden" name="modo" value="reasignar">
+                            <input type="hidden" name="next" value="{{ volver_url }}">
+
+                            <div class="row g-3">
+                                <div class="col-12">
+                                    <label class="form-label fw-semibold" for="reasignarComunicacion">Comunicación</label>
+                                    <select name="comunicacion_id" id="reasignarComunicacion" class="form-select" required>
+                                        <option value="">-- Seleccione --</option>
+                                        {% for c in asignadas %}
+                                        <option value="{{ c.id }}" data-actual="{{ c.responsable.nombre }}"
+                                                {% if seleccionada and seleccionada.id == c.id %}selected{% endif %}>
+                                            {{ c.radicado|default:"Sin radicado" }} · {{ c.asunto|default:"(Sin asunto)"|truncatechars:70 }}
+                                        </option>
+                                        {% endfor %}
+                                    </select>
+                                </div>
+
+                                <div class="col-12">
+                                    <div class="actual-box">
+                                        <span class="text-muted small">Responsable actual</span>
+                                        <div class="fw-semibold" id="responsableActual">—</div>
+                                    </div>
+                                </div>
+
+                                <div class="col-md-6">
+                                    <label class="form-label fw-semibold" for="reasignarResponsable">Nuevo responsable</label>
+                                    <select name="responsable_id" id="reasignarResponsable" class="form-select" required>
+                                        <option value="">-- Seleccione --</option>
+                                        {% for r in responsables %}
+                                        <option value="{{ r.id }}">{{ r.nombre }}{% if r.dependencia %} · {{ r.dependencia }}{% endif %}</option>
+                                        {% endfor %}
+                                    </select>
+                                </div>
+                                <div class="col-md-6">
+                                    <label class="form-label fw-semibold" for="reasignarMotivo">Motivo</label>
+                                    <input type="text" name="observacion" id="reasignarMotivo" class="form-control"
+                                           placeholder="¿Por qué se reasigna?" required>
+                                </div>
+                                <div class="col-12">
+                                    <div class="form-check">
+                                        <input class="form-check-input" type="checkbox" name="mantener_actual" value="1" id="mantenerActual">
+                                        <label class="form-check-label" for="mantenerActual">
+                                            Mantener también al responsable actual (agregar un responsable adicional)
+                                        </label>
+                                    </div>
+                                </div>
+                            </div>
+                        </form>
+                    </div>
+                </div>
+
+                <p class="small text-muted mt-3 mb-0">
+                    <i class="bi bi-envelope"></i>
+                    Al guardar se envía el correo de delegación al responsable y queda registrado en el historial.
+                </p>
+            </div>
+
+            <div class="modal-footer">
+                <button type="button" class="btn btn-light" data-bs-dismiss="modal">Cancelar</button>
+                <button type="submit" class="btn btn-primary" id="btnGuardarDelegacion" form="formAsignar">
+                    <i class="bi bi-send"></i> <span id="textoGuardar">Asignar</span>
+                </button>
+            </div>
+        </div>
+    </div>
+</div>
+{% endif %}
+
+<script>
+// No recargar si el usuario ya empezó a escribir la respuesta o abrió el menú.
+(function () {
+    let escribiendo = false;
+    document.addEventListener("input", (e) => {
+        if (e.target.closest("#formConsecutivo, #modalDelegar")) escribiendo = true;
+    });
+    window.paginaOcupada = () =>
+        escribiendo || !!document.querySelector("#fabDelegar.abierto");
+})();
+</script>
+{% include "home/partials/auto_actualizar.html" %}
+
+<style>
+/* ---------- Menú flotante ---------- */
+.fab-delegar {
+    position: fixed;
+    right: 28px;
+    bottom: 110px;
+    z-index: 1040;
+    /* La caja del menú no debe tapar lo que hay detrás (p. ej. "Generar
+       consecutivo"); solo el botón y las opciones visibles reciben clics. */
+    pointer-events: none;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 12px;
+}
+.fab-principal {
+    width: 58px; height: 58px;
+    border-radius: 50%;
+    border: 0;
+    background: #198754;
+    color: #fff;
+    font-size: 1.5rem;
+    box-shadow: 0 6px 18px rgba(0,0,0,.25);
+    transition: transform .2s, background .2s;
+}
+.fab-principal:hover { background: #157347; }
+.fab-delegar.abierto .fab-principal { background: #6c757d; }
+.fab-principal .icono-abierto { display: none; }
+.fab-delegar.abierto .fab-principal .icono-cerrado { display: none; }
+.fab-delegar.abierto .fab-principal .icono-abierto { display: inline; }
+/* Etiquetas propias: el kit UNAL redefine .badge */
+.chip {
+    display: inline-flex; align-items: center; gap: 3px;
+    padding: 1px 8px; border-radius: 10px;
+    font-size: .72rem; font-weight: 600; line-height: 1.5;
+    white-space: nowrap;
+}
+.chip-verde { background: #d1e7dd; color: #0a3622; }
+.chip-gris { background: #e9ecef; color: #495057; }
+.chip-rojo { background: #dc3545; color: #fff; }
+.chip-rojo-suave { background: #f8d7da; color: #842029; }
+.chip-amarillo { background: #fff3cd; color: #664d03; }
+.fab-opciones {
+    display: flex; flex-direction: column; align-items: flex-end; gap: 10px;
+    opacity: 0; visibility: hidden; transform: translateY(10px);
+    transition: opacity .2s, transform .2s, visibility .2s;
+}
+.fab-delegar.abierto .fab-opciones { opacity: 1; visibility: visible; transform: none; pointer-events: auto; }
+.fab-principal { pointer-events: auto; }
+.fab-opcion {
+    display: flex; align-items: center; gap: 10px;
+    border: 0; background: transparent; padding: 0;
+}
+.fab-etiqueta {
+    background: #fff;
+    border-radius: 6px;
+    padding: 4px 10px;
+    font-size: .85rem;
+    box-shadow: 0 2px 8px rgba(0,0,0,.18);
+    white-space: nowrap;
+}
+.fab-mini {
+    position: relative;
+    width: 46px; height: 46px;
+    border-radius: 50%;
+    display: flex; align-items: center; justify-content: center;
+    color: #fff; font-size: 1.15rem;
+    box-shadow: 0 4px 12px rgba(0,0,0,.22);
+}
+.fab-azul { background: #0d6efd; }
+.fab-naranja { background: #fd7e14; }
+.fab-opcion:hover .fab-mini { filter: brightness(1.1); }
+.fab-contador {
+    position: absolute; top: -4px; right: -4px;
+    min-width: 20px; height: 20px; padding: 0 5px;
+    border-radius: 10px;
+    background: #dc3545; color: #fff;
+    font-size: .7rem; font-weight: 700;
+    display: flex; align-items: center; justify-content: center;
+}
+.lista-delegar {
+    max-height: 280px; overflow-y: auto;
+    border: 1px solid #dee2e6; border-radius: .375rem;
+}
+.item-delegar {
+    display: flex; gap: .75rem;
+    padding: .6rem .75rem;
+    border-bottom: 1px solid #f1f3f5;
+    cursor: pointer; margin: 0;
+}
+.item-delegar:last-child { border-bottom: 0; }
+.item-delegar:hover { background: #f3f8ff; }
+.actual-box {
+    background: #f8f9fa; border: 1px solid #dee2e6;
+    border-radius: .375rem; padding: .5rem .75rem;
+}
+
+.bandeja-wrap {
+    display: flex;
+    gap: 0;
+    height: calc(100vh - 140px);
+    min-height: 520px;
+    border: 1px solid #dee2e6;
+    border-radius: .5rem;
+    overflow: hidden;
+    background: #fff;
+}
+.bandeja-lista {
+    width: 360px;
+    flex-shrink: 0;
+    display: flex;
+    flex-direction: column;
+    border-right: 1px solid #dee2e6;
+    background: #f8f9fb;
+}
+.bandeja-lista-head {
+    padding: 1rem;
+    border-bottom: 1px solid #dee2e6;
+    background: #fff;
+}
+.bandeja-items { overflow-y: auto; flex: 1; }
+.bandeja-filtros { display: flex; width: 100%; }
+.bandeja-filtros .btn {
+    flex: 1 1 0;
+    min-width: 0;
+    padding: .3rem .25rem;
+    font-size: .8rem;
+    white-space: nowrap;
+}
+.bandeja-item {
+    display: flex;
+    gap: .75rem;
+    padding: .75rem 1rem;
+    border-bottom: 1px solid #e9ecef;
+    color: inherit;
+    text-decoration: none;
+    border-left: 4px solid transparent;
+}
+.bandeja-item:hover { background: #eef3fb; color: inherit; }
+.bandeja-item.activa {
+    background: #dbe8fb;
+    border-left-color: #0d6efd;
+}
+.bandeja-item .bandeja-avatar {
+    width: 38px; height: 38px;
+    border-radius: 50%;
+    background: #5b9bd5;
+    color: #fff;
+    display: flex; align-items: center; justify-content: center;
+    font-weight: 600; font-size: .85rem;
+    flex-shrink: 0;
+}
+.bandeja-detalle {
+    flex: 1;
+    overflow-y: auto;
+    padding: 1.5rem;
+    /* Espacio final para que los botones del formulario queden por encima
+       del botón flotante de delegar y del botón de accesibilidad. */
+    padding-bottom: 170px;
+}
+.respondiendo-card {
+    border: 1px solid #b6d4fe;
+    background: #f3f8ff;
+    border-radius: .5rem;
+    padding: 1rem 1.25rem;
+    position: sticky;
+    top: -1.5rem;
+    z-index: 5;
+}
+.respuestas-box {
+    border: 1px solid #dee2e6;
+    border-radius: .5rem;
+    padding: .9rem 1.1rem;
+    background: #fff;
+}
+.respuesta-item {
+    display: flex; gap: .75rem; align-items: center;
+    padding: .6rem 0;
+    border-top: 1px solid #f1f3f5;
+}
+.respuesta-item:first-of-type { border-top: 0; }
+.respondiendo-label {
+    text-transform: uppercase;
+    font-size: .75rem;
+    letter-spacing: .05em;
+    color: #0d6efd;
+    font-weight: 700;
+    margin-bottom: .25rem;
+}
+.respondiendo-tabla th { width: 110px; color: #6c757d; font-weight: 500; padding: 0 .5rem 0 0; }
+.respondiendo-tabla td { padding: 0; }
+.respondiendo-tabla { background: transparent; }
+.respondiendo-tabla tr, .respondiendo-tabla th, .respondiendo-tabla td { background: transparent; }
+.mensaje-original {
+    max-height: 220px;
+    overflow-y: auto;
+    background: #fff;
+    border: 1px solid #dee2e6;
+    border-radius: .375rem;
+    padding: .75rem;
+    font-size: .875rem;
+}
+.vacio {
+    height: 100%;
+    display: flex; flex-direction: column;
+    align-items: center; justify-content: center;
+    text-align: center;
+    color: #6c757d;
+}
+.vacio > i { font-size: 3rem; color: #0d6efd; }
+.bandeja-detalle .container { max-width: 100%; padding-left: 0; padding-right: 0; }
+
+@media (max-width: 991px) {
+    .bandeja-wrap { flex-direction: column; height: auto; }
+    .bandeja-lista { width: 100%; max-height: 45vh; border-right: 0; border-bottom: 1px solid #dee2e6; }
+    .respondiendo-card { position: static; }
+}
+</style>
+
+{% endblock %}
+
+
+{% block extra_js %}
+{% if puede_delegar %}
+<script>
+(function () {
+    const fab = document.getElementById("fabDelegar");
+    const principal = document.getElementById("fabPrincipal");
+    principal.addEventListener("click", () => {
+        const abierto = fab.classList.toggle("abierto");
+        principal.setAttribute("aria-expanded", String(abierto));
+    });
+    document.addEventListener("click", (e) => {
+        if (!fab.contains(e.target)) {
+            fab.classList.remove("abierto");
+            principal.setAttribute("aria-expanded", "false");
+        }
+    });
+
+    const guardar = document.getElementById("btnGuardarDelegacion");
+    const texto = document.getElementById("textoGuardar");
+    const sinAsignar = {{ sin_asignar|length }};
+    const configurar = (modo) => {
+        guardar.setAttribute("form", modo === "asignar" ? "formAsignar" : "formReasignar");
+        texto.textContent = modo === "asignar" ? "Asignar" : "Reasignar";
+        guardar.disabled = modo === "asignar" && sinAsignar === 0;
+        guardar.classList.toggle("btn-primary", modo === "asignar");
+        guardar.classList.toggle("btn-warning", modo !== "asignar");
+    };
+    document.getElementById("tab-asignar").addEventListener("shown.bs.tab", () => configurar("asignar"));
+    document.getElementById("tab-reasignar").addEventListener("shown.bs.tab", () => configurar("reasignar"));
+
+    window.abrirDelegacion = (modo) => {
+        fab.classList.remove("abierto");
+        bootstrap.Tab.getOrCreateInstance(document.getElementById("tab-" + modo)).show();
+        configurar(modo);
+        bootstrap.Modal.getOrCreateInstance(document.getElementById("modalDelegar")).show();
+    };
+
+    // Asignar: "Todas" y exigir al menos una seleccionada
+    const todas = document.getElementById("asignarTodas");
+    if (todas) {
+        todas.addEventListener("change", () => {
+            document.querySelectorAll(".check-asignar").forEach(c => c.checked = todas.checked);
+        });
+    }
+    document.getElementById("formAsignar").addEventListener("submit", (e) => {
+        if (!document.querySelector(".check-asignar:checked")) {
+            e.preventDefault();
+            alert("Seleccione al menos una comunicación para asignar.");
+        }
+    });
+
+    // Reasignar: mostrar responsable actual
+    const selCom = document.getElementById("reasignarComunicacion");
+    const actual = document.getElementById("responsableActual");
+    const mostrarActual = () => {
+        const op = selCom.selectedOptions[0];
+        actual.textContent = (op && op.dataset.actual) || "—";
+    };
+    selCom.addEventListener("change", mostrarActual);
+    mostrarActual();
+
+    // Evitar doble envío (el correo por Gmail tarda unos segundos)
+    ["formAsignar", "formReasignar"].forEach(id => {
+        document.getElementById(id).addEventListener("submit", (e) => {
+            if (e.defaultPrevented) return;
+            guardar.disabled = true;
+            texto.textContent = "Guardando…";
+        });
+    });
+})();
+</script>
+{% endif %}
+{% if seleccionada %}
+<script>
+// Pre-llena el formulario con los datos de la comunicación que se responde
+// (solo si el campo está vacío; el usuario puede cambiarlos).
+(function () {
+    const remitente = "{{ seleccionada.remitente|escapejs }}";
+    const asunto = "{{ seleccionada.asunto|default:''|escapejs }}";
+    const radicado = "{{ seleccionada.radicado|default:''|escapejs }}";
+
+    const match = remitente.match(/^\s*"?([^"<]*?)"?\s*<([^>]+)>/);
+    const nombre = match ? (match[1].trim() || match[2]) : remitente;
+    const correo = match ? match[2] : (remitente.includes("@") ? remitente : "");
+
+    const llenar = (campo, valor) => {
+        const el = document.querySelector(`#formConsecutivo [name='${campo}']`);
+        if (el && !el.value && valor) el.defaultValue = el.value = valor;
+    };
+    llenar("dirigido_a", nombre);
+    llenar("asunto", asunto ? `Respuesta: ${asunto}` : "");
+    llenar("referencia", radicado);
+})();
+
+</script>
+{% endif %}
+{% endblock %}

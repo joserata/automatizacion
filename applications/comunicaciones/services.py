@@ -14,6 +14,8 @@ FUNCIONES PRINCIPALES
 """
 
 import base64
+import threading
+from contextlib import contextmanager
 import re
 import unicodedata
 
@@ -22,10 +24,11 @@ from email.message import EmailMessage
 from email.utils import parsedate_to_datetime
 
 from django.conf import settings
-from django.db import transaction
+from django.db import connection, transaction
 from django.utils import timezone
 
 from .models import Comunicacion, FiltroDelegacion, Historial, Regla
+from .numeracion import siguiente_consecutivo
 from .pdf_service import generar_pdf
 
 
@@ -55,6 +58,9 @@ def _servicio_gmail():
     """
     Crea y devuelve el servicio autenticado de Gmail.
     """
+
+    if getattr(settings, "EN_PRUEBAS", False):
+        raise RuntimeError("Google deshabilitado durante las pruebas automáticas.")
 
     try:
         from google.auth.exceptions import RefreshError
@@ -181,6 +187,11 @@ def _servicio_gmail():
 # ENVIAR DELEGACIÓN POR GMAIL
 # ==========================================================
 
+# Frase con la que empieza el correo de delegación. Sirve para reconocerlo
+# cuando Gmail lo devuelve en "Enviados" (ver _es_aviso_delegacion).
+MARCA_AVISO_DELEGACION = "Se le ha delegado una comunicación para su atención."
+
+
 def _enviar_delegacion_gmail(servicio, comunicacion, responsable):
     """
     Envía al responsable el correo delegado.
@@ -215,7 +226,7 @@ def _enviar_delegacion_gmail(servicio, comunicacion, responsable):
     )[:500]
 
     cuerpo = f"""
-Se le ha delegado una comunicación para su atención.
+{MARCA_AVISO_DELEGACION}
 
 RADICADO: {comunicacion.radicado or 'Pendiente'}
 FECHA: {timezone.localtime(comunicacion.fecha).strftime('%Y-%m-%d %H:%M')}
@@ -725,346 +736,151 @@ def _buscar_regla(comunicacion):
 # RADICAR Y DELEGAR ENTRADA
 # ==========================================================
 
+# Acciones de Historial que marcan una delegación hecha a mano. Si existe
+# alguna, la sincronización conserva el responsable elegido por el usuario.
+ACCIONES_DELEGACION_MANUAL = ("Delegacion manual", "Reasignacion manual")
+
+
+def _asignar_radicado(comunicacion):
+    """Asigna el siguiente radicado del año (RAD-AAAA-NNNNNN) sin duplicados."""
+    with transaction.atomic():
+        anio = comunicacion.fecha.year
+        ultimo_numero = 0
+        for valor in (
+            Comunicacion.objects
+            .select_for_update()
+            .filter(tipo="ENTRADA", radicado__startswith=f"RAD-{anio}-")
+            .values_list("radicado", flat=True)
+        ):
+            coincidencia = re.search(r"(\d{6})$", valor or "")
+            if coincidencia:
+                ultimo_numero = max(ultimo_numero, int(coincidencia.group(1)))
+
+        radicado = f"RAD-{anio}-{ultimo_numero + 1:06d}"
+        comunicacion.radicado = radicado
+        campos = ["radicado", "fecha_actualizacion"]
+        if comunicacion.estado == "NUEVO":
+            comunicacion.estado = "RADICADO"
+            campos.append("estado")
+        comunicacion.save(update_fields=campos)
+
+    Historial.objects.create(
+        comunicacion=comunicacion,
+        accion="Radicado generado",
+        descripcion=f"Radicado asignado: {radicado}",
+    )
+    print("RADICADO GENERADO:", radicado)
+    return radicado
+
+
+def _delegar_segun_regla(comunicacion, es_nuevo):
+    """Delega automáticamente si una regla aplica (y ningún filtro lo impide)."""
+    filtro = _buscar_filtro_delegacion(comunicacion)
+    if filtro:
+        print("DELEGACIÓN OMITIDA POR FILTRO:", filtro.palabra)
+        return
+
+    regla = _buscar_regla(comunicacion)
+    if not regla:
+        print("NO SE ENCONTRO REGLA ACTIVA: queda radicado sin asignar")
+        return
+
+    responsable = regla.responsable
+
+    # Una delegación manual (bandeja de respuesta) tiene prioridad sobre la
+    # regla: se conserva el responsable que el usuario eligió.
+    if comunicacion.responsable_id and Historial.objects.filter(
+        comunicacion=comunicacion,
+        accion__in=ACCIONES_DELEGACION_MANUAL,
+    ).exists():
+        responsable = comunicacion.responsable
+        print("DELEGACION MANUAL VIGENTE, SE CONSERVA:", responsable.nombre)
+
+    print("REGLA:", regla.palabra)
+    print("RESPONSABLE:", responsable.id, responsable.nombre, responsable.correo)
+
+    if not responsable.activo:
+        print("RESPONSABLE INACTIVO")
+        return
+
+    cambios = []
+    if comunicacion.responsable_id != responsable.id:
+        comunicacion.responsable = responsable
+        cambios.append("responsable")
+    if comunicacion.estado != "DELEGADO":
+        comunicacion.estado = "DELEGADO"
+        cambios.append("estado")
+    if comunicacion.etiqueta != regla.palabra:
+        comunicacion.etiqueta = regla.palabra
+        cambios.append("etiqueta")
+
+    if cambios:
+        comunicacion.save(update_fields=cambios + ["fecha_actualizacion"])
+        Historial.objects.create(
+            comunicacion=comunicacion,
+            accion="Delegacion automatica" if es_nuevo else "Delegacion automatica actualizada",
+            descripcion=f"Regla: {regla.palabra} | Responsable: {responsable.nombre}",
+        )
+        print("DELEGACION APLICADA" if es_nuevo else "DELEGACION ACTUALIZADA")
+    else:
+        print("SIN CAMBIOS DE DELEGACION")
+
+    # Envía el aviso solo si aún no se le envió a este responsable.
+    try:
+        _enviar_delegacion_gmail(_servicio_gmail(), comunicacion, responsable)
+    except Exception as error:
+        print("NO FUE POSIBLE ENVIAR DELEGACION:", error)
+
+
 def _radicar_si_aplica(comunicacion):
     """
-    Radica y delega automáticamente una comunicación
-    de entrada según las reglas activas.
+    Procesa una comunicación de entrada:
+
+    1. Toda entrada recibe radicado (RAD-AAAA-NNNNNN).
+    2. Si una regla aplica y ningún filtro lo impide, se delega
+       automáticamente; si no, queda radicada y sin asignar.
+    3. Se genera el PDF y se guarda en la carpeta "radicados" del Drive.
 
     Retorna:
         True  -> se creó un nuevo radicado
-        False -> ya existía o no aplicó ninguna regla
+        False -> ya tenía radicado
     """
 
-    # ------------------------------------------------------
-    # Solo ENTRADA
-    # ------------------------------------------------------
-
     if comunicacion.tipo != "ENTRADA":
-
         return False
 
-    print("\n========================================")
+    print("=" * 40)
     print("PROCESANDO ENTRADA")
     print("ID:", comunicacion.id)
     print("ASUNTO:", comunicacion.asunto)
     print("RADICADO:", comunicacion.radicado)
     print("========================================")
 
-    filtro = _buscar_filtro_delegacion(comunicacion)
-    if filtro:
-        print("DELEGACIÓN OMITIDA POR FILTRO:", filtro.palabra)
-        return False
+    es_nuevo = not comunicacion.radicado
+    if es_nuevo:
+        _asignar_radicado(comunicacion)
 
-    # ------------------------------------------------------
-    # Buscar regla
-    # ------------------------------------------------------
+    _delegar_segun_regla(comunicacion, es_nuevo)
 
-    regla = _buscar_regla(
-        comunicacion
-    )
+    print("GENERANDO PDF ENTRADA")
+    generar_pdf(comunicacion)
 
-    if not regla:
-
-        print(
-            "NO SE ENCONTRO REGLA ACTIVA"
-        )
-
-        return False
-
-    responsable = regla.responsable
-
-    print(
-        "REGLA:",
-        regla.palabra
-    )
-
-    print(
-        "RESPONSABLE:",
-        responsable.id,
-        responsable.nombre,
-        responsable.correo
-    )
-
-    # ------------------------------------------------------
-    # Seguridad adicional
-    # ------------------------------------------------------
-
-    if not responsable.activo:
-
-        print(
-            "RESPONSABLE INACTIVO"
-        )
-
-        return False
-
-    # ------------------------------------------------------
-    # COMUNICACIÓN YA RADICADA
-    # ------------------------------------------------------
-
-    if comunicacion.radicado:
-
-        cambios = []
-
-        # --------------------------------------------------
-        # Actualizar responsable si cambió la regla
-        # --------------------------------------------------
-
-        if (
-            comunicacion.responsable_id
-            != responsable.id
-        ):
-
-            comunicacion.responsable = (
-                responsable
-            )
-
-            cambios.append(
-                "responsable"
-            )
-
-        # --------------------------------------------------
-        # Asegurar estado
-        # --------------------------------------------------
-
-        if comunicacion.estado != "DELEGADO":
-
-            comunicacion.estado = (
-                "DELEGADO"
-            )
-
-            cambios.append(
-                "estado"
-            )
-
-        # --------------------------------------------------
-        # Guardar palabra usada
-        # --------------------------------------------------
-
-        if comunicacion.etiqueta != regla.palabra:
-
-            comunicacion.etiqueta = (
-                regla.palabra
-            )
-
-            cambios.append(
-                "etiqueta"
-            )
-
-        # --------------------------------------------------
-        # Guardar cambios
-        # --------------------------------------------------
-
-        if cambios:
-
-            cambios.append(
-                "fecha_actualizacion"
-            )
-
-            comunicacion.save(
-                update_fields=cambios
-            )
-
-            Historial.objects.create(
-                comunicacion=comunicacion,
-                accion=(
-                    "Delegacion automatica "
-                    "actualizada"
-                ),
-                descripcion=(
-                    f"Regla: {regla.palabra} | "
-                    f"Responsable: {responsable.nombre}"
-                ),
-            )
-
-            print(
-                "DELEGACION ACTUALIZADA"
-            )
-
-        else:
-
-            print(
-                "SIN CAMBIOS DE DELEGACION"
-            )
-
-        # --------------------------------------------------
-        # PDF
-        # --------------------------------------------------
-
-        # --------------------------------------------------
-        # ENVIAR DELEGACIÓN SI TODAVÍA NO SE HA ENVIADO
-        # --------------------------------------------------
-
-        try:
-            servicio = _servicio_gmail()
-            _enviar_delegacion_gmail(
-                servicio,
-                comunicacion,
-                responsable,
-            )
-        except Exception as error:
-            print(
-                "NO FUE POSIBLE ENVIAR DELEGACION:",
-                error,
-            )
-
-        # --------------------------------------------------
-        # PDF
-        # --------------------------------------------------
-
-        print(
-            "GENERANDO PDF ENTRADA"
-        )
-
-        generar_pdf(
-            comunicacion
-        )
-
-        return False
-
-    # ======================================================
-    # NUEVO RADICADO
-    # ======================================================
-
-    with transaction.atomic():
-
-        anio = comunicacion.fecha.year
-
-        # --------------------------------------------------
-        # Bloqueo para evitar duplicados
-        # --------------------------------------------------
-
-        ultimo = (
-            Comunicacion.objects
-            .select_for_update()
-            .filter(
-                tipo="ENTRADA",
-                radicado__isnull=False,
-                fecha__year=anio,
-            )
-            .order_by("-id")
-            .first()
-        )
-
-        if ultimo and ultimo.radicado:
-
-            coincidencia = re.search(
-                r"(\d{6})$",
-                ultimo.radicado
-            )
-
-            if coincidencia:
-
-                ultimo_numero = int(
-                    coincidencia.group(1)
-                )
-
-            else:
-
-                ultimo_numero = (
-                    Comunicacion.objects
-                    .filter(
-                        tipo="ENTRADA",
-                        radicado__isnull=False,
-                        fecha__year=anio,
-                    )
-                    .count()
-                )
-
-        else:
-
-            ultimo_numero = 0
-
-        nuevo_numero = (
-            ultimo_numero + 1
-        )
-
-        radicado = (
-            f"RAD-{anio}-{nuevo_numero:06d}"
-        )
-
-        # --------------------------------------------------
-        # Asignación automática
-        # --------------------------------------------------
-
-        comunicacion.radicado = (
-            radicado
-        )
-
-        comunicacion.responsable = (
-            responsable
-        )
-
-        comunicacion.estado = (
-            "DELEGADO"
-        )
-
-        comunicacion.etiqueta = (
-            regla.palabra
-        )
-
-        comunicacion.save(
-            update_fields=[
-                "radicado",
-                "responsable",
-                "estado",
-                "etiqueta",
-                "fecha_actualizacion",
-            ]
-        )
-
-    # ------------------------------------------------------
-    # Historial
-    # ------------------------------------------------------
-
-    Historial.objects.create(
-        comunicacion=comunicacion,
-        accion="Delegacion automatica",
-        descripcion=(
-            f"Regla: {regla.palabra} | "
-            f"Responsable: {responsable.nombre}"
-        ),
-    )
-
-    # ------------------------------------------------------
-    # ENVIAR DELEGACIÓN POR GMAIL
-    # ------------------------------------------------------
-
-    try:
-        servicio = _servicio_gmail()
-        _enviar_delegacion_gmail(
-            servicio,
-            comunicacion,
-            responsable,
-        )
-    except Exception as error:
-        print(
-            "NO FUE POSIBLE ENVIAR DELEGACION:",
-            error,
-        )
-
-    print(
-        "RADICADO GENERADO:",
-        radicado
-    )
-
-    # ------------------------------------------------------
-    # PDF
-    # ------------------------------------------------------
-
-    print(
-        "GENERANDO PDF ENTRADA"
-    )
-
-    generar_pdf(
-        comunicacion
-    )
-
-    return True
+    return es_nuevo
 
 
 # ==========================================================
 # CONSECUTIVO SALIDA
 # ==========================================================
+
+def _es_aviso_delegacion(comunicacion):
+    """True si la salida es un correo de delegación enviado por el sistema."""
+    if comunicacion.gmail_id and Historial.objects.filter(
+        accion="Correo de delegacion enviado",
+        descripcion__contains=f"Gmail ID: {comunicacion.gmail_id}",
+    ).exists():
+        return True
+    return MARCA_AVISO_DELEGACION in (comunicacion.mensaje or "")
+
 
 def _generar_consecutivo_salida(comunicacion):
     """
@@ -1085,6 +901,21 @@ def _generar_consecutivo_salida(comunicacion):
 
     if comunicacion.tipo != "SALIDA":
 
+        return False
+
+    # ------------------------------------------------------
+    # Avisos automáticos del sistema: no son salidas oficiales
+    # ------------------------------------------------------
+
+    if comunicacion.es_aviso_sistema:
+
+        return False
+
+    if _es_aviso_delegacion(comunicacion):
+
+        comunicacion.es_aviso_sistema = True
+        comunicacion.save(update_fields=["es_aviso_sistema"])
+        print("AVISO DE DELEGACION: SIN CONSECUTIVO", comunicacion.id)
         return False
 
     # ------------------------------------------------------
@@ -1113,38 +944,8 @@ def _generar_consecutivo_salida(comunicacion):
 
     with transaction.atomic():
 
-        ultimo = (
-            Comunicacion.objects
-            .select_for_update()
-            .filter(
-                tipo="SALIDA",
-                consecutivo__isnull=False,
-                fecha__year=anio,
-            )
-            .order_by("-id")
-            .first()
-        )
-
-        ultimo_numero = 0
-
-        if ultimo and ultimo.consecutivo:
-
-            coincidencia = re.search(
-                r"N\.1\.014-(\d+)-\d{2}$",
-                ultimo.consecutivo
-            )
-
-            if coincidencia:
-
-                ultimo_numero = int(
-                    coincidencia.group(1)
-                )
-
-        numero = (
-            f"N.1.014-"
-            f"{ultimo_numero + 1:04d}-"
-            f"{str(anio)[2:]}"
-        )
+        # Contador único compartido con las respuestas del formulario.
+        numero = siguiente_consecutivo(anio, bloquear=True)
 
         comunicacion.consecutivo = (
             numero
@@ -1193,7 +994,49 @@ def _generar_consecutivo_salida(comunicacion):
 # SINCRONIZAR GMAIL
 # ==========================================================
 
+_sincronizacion_lock = threading.Lock()
+_NOMBRE_BLOQUEO_MYSQL = "sges_sincronizar_gmail"
+
+
+@contextmanager
+def _bloqueo_entre_servidores(espera_segundos=60):
+    """Bloqueo con nombre en MySQL (GET_LOCK) compartido por todos los procesos.
+
+    Si hay dos servidores corriendo (dos terminales con runserver), cada uno
+    tiene su propio hilo de sincronización; sin este bloqueo procesarían el
+    mismo correo a la vez (registros y avisos duplicados).
+    En otras bases de datos (p. ej. SQLite en pruebas) no aplica.
+    """
+    if connection.vendor != "mysql":
+        yield True
+        return
+
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT GET_LOCK(%s, %s)", [_NOMBRE_BLOQUEO_MYSQL, espera_segundos])
+        obtenido = cursor.fetchone()[0] == 1
+    try:
+        yield obtenido
+    finally:
+        if obtenido:
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT RELEASE_LOCK(%s)", [_NOMBRE_BLOQUEO_MYSQL])
+
+
 def sincronizar_gmail():
+    """Ejecuta la sincronización de a una a la vez.
+
+    El hilo automático y el botón "Sincronizar Gmail" pueden coincidir, y
+    puede haber más de un servidor corriendo; si sincronizaran en paralelo,
+    un mismo correo se guardaría o notificaría dos veces.
+    """
+    with _sincronizacion_lock, _bloqueo_entre_servidores() as obtenido:
+        if not obtenido:
+            print("OTRA SINCRONIZACION EN CURSO: se omite esta ejecucion")
+            return 0, 0
+        return _sincronizar_gmail()
+
+
+def _sincronizar_gmail():
     """
     Sincroniza Gmail con la base de datos.
 
@@ -1253,9 +1096,12 @@ def sincronizar_gmail():
     # ENTRADAS Y SALIDAS
     # ======================================================
 
+    # Solo se sincroniza la bandeja de entrada. Las salidas oficiales son los
+    # consecutivos (formulario / respuesta), no los correos de "Enviados":
+    # ahí solo hay avisos de delegación y correos manuales, que no deben
+    # recibir consecutivo, PDF ni subirse a la carpeta de consecutivos.
     for etiqueta, tipo in (
         ("INBOX", "ENTRADA"),
-        ("SENT", "SALIDA"),
     ):
 
         print("\n")

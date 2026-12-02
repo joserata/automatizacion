@@ -261,6 +261,27 @@
                     </div>
 
 
+                    <!-- CORREO DEL DESTINATARIO -->
+                    <div class="col-md-6 mb-3">
+                        <label class="form-label" for="correoDestinatario">Correo del destinatario</label>
+                        <input type="email"
+                               name="correo_destinatario"
+                               id="correoDestinatario"
+                               class="form-control"
+                               value="{{ consecutivo.correo_destinatario|default:'' }}"
+                               placeholder="correo@dominio.com">
+                    </div>
+
+                    <!-- ENVÍO -->
+                    <div class="col-md-6 mb-3">
+                        <label class="form-label" for="enviarCorreo">Enviar por correo</label>
+                        <select name="enviar_correo" id="enviarCorreo" class="form-select">
+                            <option value="SI" {% if consecutivo.enviar_correo %}selected{% endif %}>Sí, al firmar</option>
+                            <option value="NO" {% if not consecutivo.enviar_correo %}selected{% endif %}>No</option>
+                        </select>
+                    </div>
+
+
                     <!-- PRIORIDAD -->
                     <div class="col-md-4 mb-3">
 

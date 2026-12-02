@@ -37,7 +37,7 @@ class DashboardService:
         comunicaciones = comunicaciones_cuenta_actual()
         return {
             "entrantes": comunicaciones.filter(tipo="ENTRADA").count(),
-            "salientes": comunicaciones.filter(tipo="SALIDA").count(),
+            "salientes": consecutivos_cuenta_actual().count(),
             "radicados": comunicaciones.exclude(radicado__isnull=True).exclude(radicado="").count(),
             "pendientes": comunicaciones.exclude(estado="FINALIZADO").count(),
             "delegados": comunicaciones.filter(estado="DELEGADO").count(),

@@ -1,3 +1,4 @@
+from unittest.mock import patch
 from django.contrib.auth.models import User
 from django.test import TestCase
 from django.urls import reverse
@@ -65,12 +66,15 @@ class FiltroDelegacionTest(TestCase):
             mensaje="Información comercial",
         )
 
-        resultado = _radicar_si_aplica(comunicacion)
+        with patch("applications.comunicaciones.services.generar_pdf"):
+            resultado = _radicar_si_aplica(comunicacion)
 
         comunicacion.refresh_from_db()
-        self.assertFalse(resultado)
-        self.assertIsNone(comunicacion.radicado)
-        self.assertEqual(comunicacion.estado, "NUEVO")
+        # Toda entrada se radica; el filtro solo impide la delegación.
+        self.assertTrue(resultado)
+        self.assertIsNotNone(comunicacion.radicado)
+        self.assertEqual(comunicacion.estado, "RADICADO")
+        self.assertIsNone(comunicacion.responsable_id)
         self.assertFalse(
             comunicacion.historial_set.filter(accion="Delegacion automatica").exists()
         )

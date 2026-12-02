@@ -26,6 +26,11 @@ urlpatterns = [
         views.entrada,
         name="entrada",
     ),
+    path(
+        "entrada/novedades/",
+        views.novedades_entradas,
+        name="novedades_entradas",
+    ),
 
     # ======================================================
     # SALIDAS
@@ -233,6 +238,16 @@ path(
     "consecutivo-consultor/",
     views.consecutivo_consultor,
     name="consecutivo_consultor",
+    ),
+    path(
+    "bandeja-respuesta/",
+    views.bandeja_respuesta,
+    name="bandeja_respuesta",
+    ),
+    path(
+    "bandeja-respuesta/delegar/",
+    views.delegar_bandeja,
+    name="delegar_bandeja",
     ),
 
 ]

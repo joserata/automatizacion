@@ -13,4 +13,10 @@ def grupos(request):
         "es_transaccion": "Transaccion" in grupos,
         "es_operador": "Operador" in grupos,
         "es_consultor": "Consultor" in grupos,
+        # Puede firmar consecutivos (Consultor, Administrador o superusuario).
+        "puede_firmar": (
+            request.user.is_superuser
+            or "Consultor" in grupos
+            or "Administrador" in grupos
+        ),
     }

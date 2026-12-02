@@ -291,6 +291,11 @@ class Comunicacion(models.Model):
 
     tiene_adjuntos = models.BooleanField(default=False)
 
+    # Correo automático del sistema (p. ej. aviso de delegación) que Gmail
+    # devuelve en "Enviados". No es una comunicación oficial de salida: no
+    # lleva consecutivo ni se muestra en Salidas.
+    es_aviso_sistema = models.BooleanField(default=False, db_index=True)
+
     es_leido = models.BooleanField(default=False)
 
     es_archivado = models.BooleanField(default=False)
@@ -503,6 +508,17 @@ class Consecutivo(models.Model):
     fecha_envio = models.DateField(
         null=True,
         blank=True
+    )
+
+    # Envío por correo del documento firmado (al remitente si es respuesta,
+    # o a quien se dirige si se generó desde cero).
+    correo_destinatario = models.EmailField(
+        blank=True,
+        verbose_name="Correo del destinatario",
+    )
+    enviar_correo = models.BooleanField(
+        default=False,
+        verbose_name="Enviar por correo al firmar",
     )
 
     tipo_archivo = models.CharField(

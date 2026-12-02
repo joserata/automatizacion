@@ -1,0 +1,929 @@
+{% load static %}
+    {% if not es_autorizador %}
+        <div class="aviso-form aviso-info">
+            <i class="bi bi-info-circle"></i>
+            Este documento se guardará como <strong>borrador</strong>. Un Consultor o Administrador debe firmarlo y autorizarlo; al firmarlo se envía por correo si así se indica.
+        </div>
+    {% elif not tiene_firma %}
+        <div class="aviso-form aviso-alerta">
+            <i class="bi bi-exclamation-triangle"></i>
+            Aún no ha cargado su firma: el documento quedará como <strong>borrador</strong>.
+            <a href="{% url 'mi_firma' %}?next={{ request.get_full_path|urlencode }}">Cargar mi firma</a>
+        </div>
+    {% endif %}
+
+    <form method="POST"
+          action="{% url 'home:consecutivo_consultor' %}"
+          id="formConsecutivo">
+
+        {% csrf_token %}
+        <input type="hidden" name="entrada_id" value="{{ entrada_id|default:'' }}">
+        {% if next_url %}<input type="hidden" name="next" value="{{ next_url }}">{% endif %}
+        <input type="hidden" name="firma_x" id="firmaX" value="0.5">
+        <input type="hidden" name="firma_y" id="firmaY" value="0.5">
+
+
+        <!-- INFORMACIÓN DEL DOCUMENTO -->
+        <div class="container  border-0 ">
+
+            <div class="card-header bg-white border-0 pt-4 px-4">
+
+                <h5 class="fw-bold mb-1">
+                    Información del documento
+                </h5>
+
+                <p class="text-muted small">
+                    Complete los datos necesarios para generar la comunicación.
+                </p>
+
+            </div>
+
+
+            <div class="card-body px-4">
+
+                <div class="row g-3">
+
+
+                    <!-- DESTINATARIO -->
+                    <div class="col-md-6">
+
+                        <label class="form-label fw-semibold">
+                            Dirigido a
+                        </label>
+
+                        <input
+                            type="text"
+                            name="dirigido_a"
+                            class="form-control"
+                            placeholder="Nombre del destinatario"
+                            required
+                        >
+
+                    </div>
+
+
+                    <!-- CARGO -->
+                    <div class="col-md-6">
+
+                        <label class="form-label fw-semibold">
+                            Cargo
+                        </label>
+
+                        <input
+                            type="text"
+                            name="cargo_destinatario"
+                            class="form-control"
+                            placeholder="Cargo del destinatario"
+                        >
+
+                    </div>
+
+
+                    <!-- ENTIDAD -->
+                    <div class="col-md-6">
+
+                        <label class="form-label fw-semibold">
+                            Entidad
+                        </label>
+
+                        <input
+                            type="text"
+                            name="entidad_destinatario"
+                            class="form-control"
+                            placeholder="Entidad"
+                        >
+
+                    </div>
+
+
+                    <!-- ASUNTO -->
+                    <div class="col-md-6">
+
+                        <label class="form-label fw-semibold">
+                            Asunto
+                        </label>
+
+                        <input
+                            type="text"
+                            name="asunto"
+                            class="form-control"
+                            placeholder="Asunto de la comunicación"
+                            required
+                        >
+
+                    </div>
+
+
+                    <!-- REFERENCIA -->
+                    <div class="col-md-6">
+
+                        <label class="form-label fw-semibold">
+                            Referencia
+                        </label>
+
+                        <input
+                            type="text"
+                            name="referencia"
+                            class="form-control"
+                            placeholder="Referencia del documento"
+                        >
+
+                    </div>
+
+
+                    <!-- CORREO DEL DESTINATARIO -->
+                    <div class="col-md-6">
+
+                        <label class="form-label fw-semibold" for="correoDestinatario">
+                            Correo del destinatario
+                        </label>
+
+                        <input
+                            type="email"
+                            name="correo_destinatario"
+                            id="correoDestinatario"
+                            class="form-control"
+                            placeholder="correo@dominio.com"
+                            value="{{ correo_sugerido|default:'' }}"
+                        >
+                        <small class="text-muted">
+                            {% if entrada %}Por defecto, el remitente de la comunicación.{% else %}A quien se dirige la comunicación.{% endif %}
+                        </small>
+
+                    </div>
+
+
+                    <!-- COPIA -->
+                    <div class="col-md-6">
+
+                        <label class="form-label fw-semibold">
+                            Copia a
+                        </label>
+
+                        <input
+                            type="text"
+                            name="copia"
+                            class="form-control"
+                            placeholder="Correos en copia, separados por coma"
+                        >
+
+                    </div>
+
+                    <div class="col-md-4">
+
+                        <label class="form-label fw-semibold">
+                            Nombre de quien firma
+                        </label>
+
+                        <input
+                            type="text"
+                            name="nombre_firmante"
+                            class="form-control"
+                            placeholder="Nombres y apellidos"
+                        >
+
+                    </div>
+
+                    <div class="col-md-4">
+
+                        <label class="form-label fw-semibold">
+                            Cargo de quien firma
+                        </label>
+
+                        <input
+                            type="text"
+                            name="cargo_firmante"
+                            class="form-control"
+                            placeholder="Cargo o trabajo"
+                        >
+
+                    </div>
+
+                    <div class="col-md-4">
+
+                        <label class="form-label fw-semibold">
+                            Entidad o correo de quien firma
+                        </label>
+
+                        <input
+                            type="text"
+                            name="entidad_firmante"
+                            class="form-control"
+                            placeholder="Lugar, entidad o correo"
+                        >
+
+                    </div>
+
+                    <div class="col-md-4">
+
+                        <label class="form-label fw-semibold">
+                            Lugar de expedición
+                        </label>
+
+                        <input
+                            type="text"
+                            name="lugar_fecha"
+                            class="form-control"
+                            placeholder="Ej.: Bogotá, D. C."
+                        >
+
+                    </div>
+
+                </div>
+
+            </div>
+
+        </div>
+
+
+        <!-- CONTENIDO -->
+        <div class="container border-0 mb-4">
+
+            <div class="card-header bg-white border-0 pt-4 px-4">
+
+                <h5 class="fw-bold">
+                    Contenido de la comunicación
+                </h5>
+
+            </div>
+
+
+            <div class="card-body px-4">
+
+                <textarea
+                    name="mensaje"
+                    id="mensaje"
+                    class="form-control"
+                    rows="14"
+                    placeholder="Escriba aquí el contenido de la comunicación..."
+                    required
+                ></textarea>
+
+                <div class="d-flex justify-content-between mt-2">
+
+                    <small class="text-muted">
+                        Puede redactar el contenido directamente.
+                    </small>
+
+                    <small class="text-muted">
+                        <span id="contador">0</span> caracteres
+                    </small>
+
+                </div>
+
+            </div>
+
+        </div>
+
+
+        {% if entrada %}
+        <!-- OBSERVACIONES DE LA ENTRADA -->
+        <div class="container border-0 mb-4">
+            <div class="card-header bg-white border-0 pt-4 px-4">
+                <h5 class="fw-bold mb-1">Observaciones de la entrada</h5>
+                <p class="text-muted small mb-0">
+                    Seleccione una o varias observaciones para asociarlas al consecutivo.
+                </p>
+            </div>
+            <div class="card-body px-4">
+                {% for observacion in observaciones_disponibles %}
+                    <div class="form-check border rounded p-3 mb-2">
+                        <input class="form-check-input" type="checkbox"
+                               name="observacion_ids" value="{{ observacion.id }}"
+                               id="observacion{{ observacion.id }}">
+                        <label class="form-check-label w-100" for="observacion{{ observacion.id }}">
+                            <span class="d-block">{{ observacion.texto }}</span>
+                            <small class="text-muted">
+                                {{ observacion.fecha_creacion|date:"d/m/Y H:i" }}
+                                {% if observacion.usuario %} · {{ observacion.usuario.get_full_name|default:observacion.usuario.username }}{% endif %}
+                            </small>
+                        </label>
+                    </div>
+                {% empty %}
+                    <p class="text-muted mb-0">No hay observaciones pendientes por asociar a esta entrada.</p>
+                {% endfor %}
+            </div>
+        </div>
+        {% endif %}
+
+
+        <!-- OPCIONES -->
+        <div class="container border-0 mb-4">
+
+            <div class="card-header bg-white border-0 pt-4 px-4">
+
+                <h5 class="fw-bold">
+                    Opciones de generación
+                </h5>
+
+            </div>
+
+
+            <div class="card-body px-4">
+
+                <div class="row g-3">
+
+                    <div class="col-md-4">
+
+                        <label class="form-label fw-semibold">
+                            Prioridad
+                        </label>
+
+                        <select
+                            name="prioridad"
+                            class="form-select"
+                        >
+
+                            <option value="NORMAL">
+                                Normal
+                            </option>
+
+                            <option value="ALTA">
+                                Alta
+                            </option>
+
+                            <option value="URGENTE">
+                                Urgente
+                            </option>
+
+                        </select>
+
+                    </div>
+
+
+                    <div class="col-md-4">
+
+                        <label class="form-label fw-semibold">
+                            Tipo de comunicación
+                        </label>
+
+                        <select
+                            name="tipo"
+                            class="form-select"
+                        >
+
+                            <option value="SALIDA">
+                                Comunicación oficial
+                            </option>
+
+                        </select>
+
+                    </div>
+
+
+                    <div class="col-md-4">
+
+                        <label class="form-label fw-semibold">
+                            Enviar por correo
+                        </label>
+
+                        <select
+                            name="enviar_correo"
+                            id="enviarCorreo"
+                            class="form-select"
+                        >
+
+                            <option value="SI" selected>
+                                Sí, al firmar
+                            </option>
+
+                            <option value="NO">
+                                No
+                            </option>
+
+                        </select>
+                        <small class="text-muted">Se envía el PDF firmado al correo del destinatario.</small>
+
+                    </div>
+
+                </div>
+
+            </div>
+
+        </div>
+
+
+        <!-- ACCIONES -->
+        <div id="erroresForm" class="aviso-form aviso-error" role="alert" hidden></div>
+        <div class="d-flex justify-content-end gap-2">
+
+            <button
+                type="reset"
+                class="btn btn-light"
+            >
+                Limpiar
+            </button>
+
+            <button
+                type="button"
+                class="btn btn-outline-primary"
+                onclick="previsualizarOficio()"
+            >
+                Vista previa
+            </button>
+
+            <button
+                type="submit"
+                class="btn btn-primary px-4"
+                id="btnGenerar"
+            >
+                Generar consecutivo
+            </button>
+
+        </div>
+
+    </form>
+
+
+
+<!-- MODAL PREVISUALIZACIÓN -->
+
+<div
+    class="modal fade"
+    id="modalPreview"
+    tabindex="-1"
+>
+
+    <div class="modal-dialog modal-xl modal-dialog-centered">
+
+        <div class="modal-content">
+
+            <div class="modal-header">
+
+                <h5 class="modal-title">
+                    Vista previa
+                </h5>
+
+                <button
+                    type="button"
+                    class="btn-close"
+                    data-bs-dismiss="modal"
+                ></button>
+
+            </div>
+
+
+            <div class="modal-body">
+
+                <div
+                    id="previewDocumento"
+                    class="document-preview"
+                ></div>
+
+            </div>
+
+        </div>
+
+    </div>
+
+</div>
+
+
+<style>
+/* Avisos propios: base.html oculta los .alert a los 5 segundos */
+.aviso-form { border-radius: .375rem; padding: .6rem .9rem; margin-bottom: 1rem; font-size: .92rem; }
+.aviso-info { background: #e7f1ff; border: 1px solid #b6d4fe; color: #084298; }
+.aviso-alerta { background: #fff3cd; border: 1px solid #ffda6a; color: #664d03; }
+.aviso-error { background: #f8d7da; border: 1px solid #f1aeb5; color: #842029; }
+#formConsecutivo .campo-invalido { border-color: #dc3545 !important; box-shadow: 0 0 0 .2rem rgba(220, 53, 69, .2); }
+
+.document-preview {
+
+    background: white;
+
+    max-width: 850px;
+
+    min-height: 900px;
+
+    margin: auto;
+
+    padding: 65px 75px;
+    padding-bottom: 130px;
+    position: relative;
+
+    box-shadow: 0 4px 25px rgba(0,0,0,.08);
+
+    font-family: "Ancízar Sans", "Ancizar Sans", Arial, sans-serif;
+    font-size: 11pt;
+    color: #000;
+
+}
+
+.document-preview .doc-header {
+
+    text-align: center;
+
+    margin-bottom: 50px;
+
+}
+
+.document-preview .doc-number {
+
+    text-align: right;
+
+    font-weight: bold;
+
+    margin-bottom: 35px;
+
+}
+
+.document-preview .doc-body {
+
+    line-height: 1.8;
+
+    white-space: pre-line;
+
+}
+
+.document-preview .doc-signature {
+
+    margin-top: 70px;
+
+}
+
+.document-preview .doc-metadata {
+
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    margin-bottom: 35px;
+
+}
+
+.document-preview .doc-head {
+
+    display: flex;
+    justify-content: flex-end;
+    align-items: flex-start;
+    margin-bottom: 16px;
+
+}
+
+.document-preview .doc-shield {
+
+    width: 60%;
+    height: auto;
+    object-fit: contain;
+
+}
+
+.document-preview .doc-consecutivo {
+
+    font-weight: bold;
+
+}
+
+.document-preview .doc-recipient {
+
+    line-height: 1.45;
+    margin-bottom: 26px;
+
+}
+
+.document-preview .doc-body {
+
+    line-height: 1.5;
+    text-align: justify;
+
+}
+
+.document-preview .doc-signature-space {
+
+    height: 115px;
+    width: 270px;
+    position: relative;
+    margin-top: 10px;
+    border: 1px dashed #b7c3d0;
+    background: #fafcff;
+    overflow: hidden;
+
+}
+
+.document-preview .signature-hint {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #8a96a3;
+    font-size: 9pt;
+    pointer-events: none;
+}
+
+.document-preview .doc-signature-image {
+    position: absolute;
+    width: 150px;
+    max-height: 75px;
+    object-fit: contain;
+    cursor: grab;
+    touch-action: none;
+    z-index: 1;
+}
+
+.document-preview .doc-footer {
+
+    position: absolute;
+    left: 75px;
+    bottom: 45px;
+    font-size: 9pt;
+    line-height: 1.45;
+
+}
+
+</style>
+
+
+<script>
+
+// Validación visible: si falta algo, se marca en rojo y se dice qué falta
+// (el aviso nativo del navegador puede quedar oculto en paneles con scroll).
+(function () {
+    const form = document.getElementById("formConsecutivo");
+    const boton = document.getElementById("btnGenerar");
+    const caja = document.getElementById("erroresForm");
+    const nombres = { mensaje: "Contenido de la comunicación" };
+    let faltantes = [];
+
+    const etiqueta = (campo) => {
+        if (nombres[campo.name]) return nombres[campo.name];
+        const label = campo.closest("[class*='col-']")?.querySelector("label");
+        return (label?.innerText || campo.placeholder || campo.name).trim();
+    };
+
+    form.addEventListener("invalid", (e) => {
+        e.target.classList.add("campo-invalido");
+        faltantes.push(etiqueta(e.target) + (e.target.validity.typeMismatch ? " (correo no válido)" : ""));
+    }, true);
+
+    form.addEventListener("input", (e) => e.target.classList.remove("campo-invalido"));
+
+    boton.addEventListener("click", () => {
+        faltantes = [];
+        caja.hidden = true;
+        form.querySelectorAll(".campo-invalido").forEach((c) => c.classList.remove("campo-invalido"));
+        setTimeout(() => {
+            if (!faltantes.length) return;
+            caja.textContent = "Falta completar: " + [...new Set(faltantes)].join(", ") + ".";
+            caja.hidden = false;
+            form.querySelector(".campo-invalido")?.scrollIntoView({ block: "center", behavior: "smooth" });
+        }, 0);
+    });
+
+    form.addEventListener("submit", () => {
+        boton.disabled = true;
+        boton.textContent = "Generando… (puede tardar unos segundos)";
+    });
+})();
+
+(function () {
+    const enviar = document.getElementById("enviarCorreo");
+    const correo = document.getElementById("correoDestinatario");
+    const sincronizar = () => { correo.required = enviar.value === "SI"; };
+    enviar.addEventListener("change", sincronizar);
+    sincronizar();
+})();
+
+const mensaje = document.getElementById("mensaje");
+const contador = document.getElementById("contador");
+
+mensaje.addEventListener("input", function () {
+
+    contador.textContent = this.value.length;
+
+});
+
+
+function previsualizar() {
+
+    const dirigido =
+        document.querySelector("[name='dirigido_a']").value;
+
+    const cargo =
+        document.querySelector("[name='cargo_destinatario']").value;
+
+    const entidad =
+        document.querySelector("[name='entidad_destinatario']").value;
+
+    const asunto =
+        document.querySelector("[name='asunto']").value;
+
+    const referencia =
+        document.querySelector("[name='referencia']").value;
+
+    const contenido =
+        document.querySelector("[name='mensaje']").value;
+
+
+    const html = `
+
+        <div class="doc-header">
+
+            <strong>SGDEA</strong>
+
+            <br>
+
+            SISTEMA DE GESTIÓN DOCUMENTAL
+
+        </div>
+
+
+        <div class="doc-number">
+
+            CONSECUTIVO
+
+        </div>
+
+
+        <p>
+
+            <strong>${dirigido}</strong><br>
+
+            ${cargo}<br>
+
+            ${entidad}
+
+        </p>
+
+
+        <p>
+
+            <strong>Asunto:</strong>
+            ${asunto}
+
+        </p>
+
+
+        <p>
+
+            <strong>Referencia:</strong>
+            ${referencia}
+
+        </p>
+
+
+        <div class="doc-body">
+
+            ${contenido}
+
+        </div>
+
+
+        <div class="doc-signature">
+
+            Atentamente,
+
+            <br><br><br>
+
+            ______________________________
+
+            <br>
+
+            Responsable de la comunicación
+
+        </div>
+
+    `;
+
+
+    document.getElementById(
+        "previewDocumento"
+    ).innerHTML = html;
+
+
+    const modal =
+        new bootstrap.Modal(
+            document.getElementById("modalPreview")
+        );
+
+    modal.show();
+
+}
+
+function escaparHtml(valor) {
+
+    return String(valor || "")
+        .replaceAll("&", "&amp;")
+        .replaceAll("<", "&lt;")
+        .replaceAll(">", "&gt;")
+        .replaceAll('"', "&quot;")
+        .replaceAll("'", "&#039;");
+
+}
+
+function previsualizarOficio() {
+
+    const valor = (nombre) =>
+        document.querySelector(`[name='${nombre}']`).value.trim();
+    const fecha = new Date().toLocaleDateString(
+        "es-CO",
+        { day: "numeric", month: "long", year: "numeric" }
+    );
+    const lugar = valor("lugar_fecha") || "Bogotá, D. C.";
+    const consecutivo = "{{ siguiente_consecutivo|default:'N.1.014-0000-00' }}";
+    const elaboro = "{{ elaboro|default:''|escapejs }}";
+    const contenido = escaparHtml(valor("mensaje")).replaceAll("\n", "<br>");
+
+    const html = `
+        <div class="doc-head">
+            <img
+                src="{% static 'images/escudo_oficio.jpg' %}"
+                class="doc-shield"
+                alt="Escudo institucional"
+            >
+        </div>
+
+        <div class="doc-metadata">
+            <span>${escaparHtml(lugar)}, ${escaparHtml(fecha)}</span>
+            <strong class="doc-consecutivo">${escaparHtml(consecutivo)}</strong>
+        </div>
+
+        <div class="doc-recipient">
+            Señor(a)<br>
+            <strong>${escaparHtml(valor("dirigido_a") || "Nombres y apellidos")}</strong><br>
+            ${escaparHtml(valor("cargo_destinatario") || "Cargo o trabajo")}<br>
+            ${escaparHtml(valor("entidad_destinatario") || "Lugar, entidad o correo")}
+        </div>
+
+        <p><strong>Asunto:</strong> ${escaparHtml(valor("asunto") || "Nombre del motivo de la comunicación")}</p>
+
+        <div class="doc-body">${contenido}</div>
+
+        <div class="doc-signature">
+            Cordialmente,
+            {% if es_autorizador and tiene_firma %}
+            <div class="doc-signature-space" id="signatureZone">
+                <span class="signature-hint">Arrastre la firma para ubicarla</span>
+                <img id="signatureImage"
+                     class="doc-signature-image"
+                     src="{% url 'ver_mi_firma' %}"
+                     alt="Firma">
+            </div>
+            {% else %}
+            <div class="doc-signature-space">
+                <span class="signature-hint">Pendiente de firma del Consultor o Administrador</span>
+            </div>
+            {% endif %}
+            <strong>${escaparHtml(valor("nombre_firmante") || "Nombres y apellidos")}</strong><br>
+            ${escaparHtml(valor("cargo_firmante") || "Cargo o trabajo")}<br>
+            ${escaparHtml(valor("entidad_firmante") || "Lugar, entidad o correo")}
+        </div>
+
+        <div class="doc-footer">
+            Página 1 de 1<br>
+            Elaboró: ${escaparHtml(elaboro)}
+        </div>
+    `;
+
+    document.getElementById("previewDocumento").innerHTML = html;
+    activarArrastreFirma();
+
+    new bootstrap.Modal(document.getElementById("modalPreview")).show();
+
+}
+
+function activarArrastreFirma() {
+    const zona = document.getElementById("signatureZone");
+    const firma = document.getElementById("signatureImage");
+    const campoX = document.getElementById("firmaX");
+    const campoY = document.getElementById("firmaY");
+    if (!zona || !firma) return;
+
+    const ubicar = () => {
+        const maxX = Math.max(0, zona.clientWidth - firma.offsetWidth);
+        const maxY = Math.max(0, zona.clientHeight - firma.offsetHeight);
+        firma.style.left = `${maxX * Number(campoX.value)}px`;
+        firma.style.top = `${maxY * Number(campoY.value)}px`;
+    };
+    firma.addEventListener("load", ubicar, { once: true });
+    ubicar();
+
+    firma.addEventListener("pointerdown", (evento) => {
+        evento.preventDefault();
+        firma.setPointerCapture(evento.pointerId);
+        const inicioX = evento.clientX - firma.offsetLeft;
+        const inicioY = evento.clientY - firma.offsetTop;
+        firma.style.cursor = "grabbing";
+
+        const mover = (movimiento) => {
+            const maxX = Math.max(0, zona.clientWidth - firma.offsetWidth);
+            const maxY = Math.max(0, zona.clientHeight - firma.offsetHeight);
+            const izquierda = Math.min(maxX, Math.max(0, movimiento.clientX - inicioX));
+            const arriba = Math.min(maxY, Math.max(0, movimiento.clientY - inicioY));
+            firma.style.left = `${izquierda}px`;
+            firma.style.top = `${arriba}px`;
+            campoX.value = maxX ? izquierda / maxX : 0;
+            campoY.value = maxY ? arriba / maxY : 0;
+        };
+        const soltar = () => {
+            firma.style.cursor = "grab";
+            firma.removeEventListener("pointermove", mover);
+            firma.removeEventListener("pointerup", soltar);
+            firma.removeEventListener("pointercancel", soltar);
+        };
+        firma.addEventListener("pointermove", mover);
+        firma.addEventListener("pointerup", soltar);
+        firma.addEventListener("pointercancel", soltar);
+    });
+}
+
+</script>

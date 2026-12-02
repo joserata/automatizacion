@@ -5,11 +5,19 @@ from django.contrib.auth.decorators import login_required
 from django.http import FileResponse, Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
+from django.utils.http import url_has_allowed_host_and_scheme
+from django.core.exceptions import ValidationError
+from django.core.validators import validate_email
+from applications.usuarios.models import ruta_firma_de
+import base64
+import re
+from email.message import EmailMessage
+from django.urls import reverse
 from django.views.decorators.http import require_POST
 from django.db import transaction
 from google.auth.exceptions import RefreshError
 from django.utils import timezone
-from django.db.models import Count, Prefetch, Q
+from django.db.models import Count, Max, Prefetch, Q
 from applications.comunicaciones.forms import (
     FiltroDelegacionForm,
     ReglaForm,
@@ -30,6 +38,7 @@ from applications.comunicaciones.models import (
     ComunicacionObservacion,
 )
 from applications.comunicaciones.services import (
+    ACCIONES_DELEGACION_MANUAL,
     GmailSyncError,
     sincronizar_gmail,
     _servicio_gmail,
@@ -37,6 +46,7 @@ from applications.comunicaciones.services import (
 )
 from applications.usuarios.decorators import grupo_requerido
 
+from . import avisos
 from .dashboard import Dashboard
 from .services import comunicaciones_cuenta_actual, consecutivos_cuenta_actual
 
@@ -56,6 +66,9 @@ from django.utils import timezone
 from applications.comunicaciones.forms_consecutivo import ConsecutivoForm
 from applications.comunicaciones.models import Comunicacion
 from applications.comunicaciones.pdf_consecutivo import generar_pdf_consecutivo
+from applications.comunicaciones.numeracion import (
+    siguiente_consecutivo as siguiente_consecutivo_global,
+)
 
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill, Alignment
@@ -201,6 +214,7 @@ def entrada(request):
         {
             "comunicaciones": comunicaciones,
             "responsables": responsables,
+            "firma_novedades": _firma_novedades(request.user),
         },
     )
 
@@ -210,66 +224,29 @@ def entrada(request):
 
 @login_required
 def salida(request):
+    """Salidas oficiales: consecutivos generados desde cero o como respuesta.
 
-    comunicaciones = (
-        comunicaciones_cuenta_actual()
-        .filter(tipo="SALIDA")
-        .select_related("usuario")
-        .order_by("-fecha")
+    Los correos de "Enviados" de Gmail (avisos de delegación, pruebas, etc.)
+    no son salidas oficiales y ya no se muestran aquí.
+    """
+    es_autorizador = es_usuario_autorizador(request.user)
+    consecutivos = consecutivos_cuenta_actual()
+    if not es_autorizador:
+        # Cada usuario solamente ve los consecutivos que elaboró.
+        consecutivos = consecutivos.filter(usuario=request.user)
+
+    consecutivos = (
+        consecutivos
+        .select_related("usuario", "comunicacion", "firmado_por")
+        .order_by("-fecha_creacion", "-id")
     )
-
-    # ======================================================
-    # ADMINISTRADOR
-    # ======================================================
-
-    if request.user.is_superuser or request.user.groups.filter(
-        name="Administrador"
-    ).exists():
-
-        # Administrador puede ver todas.
-        pass
-
-    # ======================================================
-    # CUALQUIER OTRO USUARIO
-    # ======================================================
-
-    else:
-
-        # Cada usuario solamente ve sus propias salidas.
-        comunicaciones = comunicaciones.filter(
-            usuario=request.user
-        )
 
     return render(
         request,
         "home/salida.html",
         {
-            "comunicaciones": comunicaciones,
-        },
-    )
-
-    # ======================================================
-    # ADMINISTRADOR
-    # ======================================================
-    if request.user.groups.filter(name="Administrador").exists():
-
-        # El administrador puede ver todas.
-        pass
-
-    # ======================================================
-    # DEMÁS USUARIOS
-    # ======================================================
-    else:
-
-        comunicaciones = comunicaciones.filter(
-            usuario=request.user
-        )
-
-    return render(
-        request,
-        "home/salida.html",
-        {
-            "comunicaciones": comunicaciones,
+            "consecutivos": consecutivos,
+            "es_autorizador": es_autorizador,
         },
     )
 
@@ -768,6 +745,12 @@ def entrada_tran(request):
 # NUEVO CONSECUTIVO
 # ==========================================================
 
+def _ultimo_consecutivo_texto(anio):
+    from applications.comunicaciones.numeracion import formatear, ultimo_numero
+    numero = ultimo_numero(anio)
+    return formatear(numero, anio) if numero else "No existen consecutivos"
+
+
 @login_required
 def nuevo_consecutivo(request):
 
@@ -777,37 +760,7 @@ def nuevo_consecutivo(request):
     # BUSCAR ÚLTIMO CONSECUTIVO DEL AÑO
     # ======================================================
 
-    ultimo = (
-        Consecutivo.objects
-        .filter(fecha__year=anio)
-        .order_by("-id")
-        .first()
-    )
-
-    ultimo_numero = 0
-
-    if ultimo and ultimo.consecutivo:
-
-        try:
-            partes = ultimo.consecutivo.split("-")
-
-            # N.1.014-0003-26
-            ultimo_numero = int(partes[1])
-
-        except (ValueError, IndexError):
-            ultimo_numero = 0
-
-    # ======================================================
-    # SIGUIENTE CONSECUTIVO
-    # ======================================================
-
-    siguiente_numero = ultimo_numero + 1
-
-    siguiente_consecutivo = (
-        f"N.1.014-"
-        f"{siguiente_numero:04d}-"
-        f"{str(anio)[2:]}"
-    )
+    siguiente_consecutivo = siguiente_consecutivo_global(anio)
 
     # ======================================================
     # POST
@@ -826,38 +779,8 @@ def nuevo_consecutivo(request):
                     # Volvemos a consultar dentro de la
                     # transacción para evitar duplicados.
 
-                    ultimo = (
-                        Consecutivo.objects
-                        .select_for_update()
-                        .filter(fecha__year=anio)
-                        .order_by("-id")
-                        .first()
-                    )
-
-                    ultimo_numero = 0
-
-                    if ultimo and ultimo.consecutivo:
-
-                        try:
-
-                            partes = ultimo.consecutivo.split("-")
-
-                            ultimo_numero = int(partes[1])
-
-                        except (ValueError, IndexError):
-
-                            ultimo_numero = 0
-
-                    # ======================================
-                    # GENERAR CONSECUTIVO GLOBAL
-                    # ======================================
-
-                    siguiente_numero = ultimo_numero + 1
-
-                    numero = (
-                        f"N.1.014-"
-                        f"{siguiente_numero:04d}-"
-                        f"{str(anio)[2:]}"
+                    numero = siguiente_consecutivo_global(
+                        anio, bloquear=True
                     )
 
                     # ======================================
@@ -896,11 +819,7 @@ def nuevo_consecutivo(request):
     contexto = {
         "form": form,
         "titulo": "Nuevo consecutivo",
-        "ultimo_consecutivo": (
-            ultimo.consecutivo
-            if ultimo
-            else "No existen consecutivos"
-        ),
+        "ultimo_consecutivo": _ultimo_consecutivo_texto(anio),
         "siguiente_consecutivo": siguiente_consecutivo,
     }
 
@@ -1115,6 +1034,17 @@ def editar_consecutivo(request, consecutivo_id):
     cargo_firmante = request.POST.get("cargo_firmante", "").strip()
     entidad_firmante = request.POST.get("entidad_firmante", "").strip()
     comentario_ajuste = request.POST.get("comentario_ajuste", "").strip()
+    correo_destinatario = request.POST.get("correo_destinatario", "").strip()
+    enviar_correo = request.POST.get("enviar_correo") == "SI"
+    if correo_destinatario:
+        try:
+            validate_email(correo_destinatario)
+        except ValidationError:
+            messages.error(request, f"El correo del destinatario no es válido: {correo_destinatario}")
+            return redirect("home:editar_consecutivo", consecutivo_id=consecutivo.id)
+    if enviar_correo and not correo_destinatario:
+        messages.error(request, "Para enviar por correo indique el correo del destinatario.")
+        return redirect("home:editar_consecutivo", consecutivo_id=consecutivo.id)
 
     if not dirigido_a or not asunto or not mensaje:
         messages.error(request, "Dirigido a, asunto y contenido son obligatorios.")
@@ -1177,10 +1107,14 @@ def editar_consecutivo(request, consecutivo_id):
         consecutivo.observaciones = nuevas_observaciones
         consecutivo.firma_x = firma_x
         consecutivo.firma_y = firma_y
+        consecutivo.correo_destinatario = correo_destinatario
+        consecutivo.enviar_correo = enviar_correo
+        venia_con_observaciones = consecutivo.estado_flujo == "EN_TRAMITE"
         consecutivo.estado_flujo = "BORRADOR"
         consecutivo.save(update_fields=[
             "dirigido_a", "asunto", "caso_aranda", "observaciones",
-            "firma_x", "firma_y", "estado_flujo", "fecha_actualizacion",
+            "firma_x", "firma_y", "estado_flujo", "correo_destinatario",
+            "enviar_correo", "fecha_actualizacion",
         ])
 
         if comentario_ajuste:
@@ -1201,6 +1135,9 @@ def editar_consecutivo(request, consecutivo_id):
                     f"modificó el consecutivo {consecutivo.consecutivo} atendiendo las observaciones recibidas."
                 ),
             )
+
+    if venia_con_observaciones:
+        avisos.avisar_corregido(consecutivo, request.user)
 
     messages.success(
         request,
@@ -1245,6 +1182,8 @@ def crear_observaciones_consecutivo(request, consecutivo_id):
         consecutivo.estado_flujo = "EN_TRAMITE"
         consecutivo.save(update_fields=["estado_flujo", "fecha_actualizacion"])
 
+    avisos.avisar_observaciones(consecutivo, request.user, textos)
+
     cantidad = len(textos)
     messages.success(
         request,
@@ -1274,6 +1213,13 @@ def cerrar_observaciones_consecutivo(request, consecutivo_id):
 def firmar_consecutivo(request, consecutivo_id):
     if not es_usuario_autorizador(request.user):
         raise PermissionDenied("Solo el Consultor o el Administrador pueden firmar y autorizar consecutivos.")
+
+    if not ruta_firma_de(request.user):
+        messages.error(
+            request,
+            "Antes de firmar debe cargar la imagen de su firma en \"Mi firma\".",
+        )
+        return redirect(f"{reverse('mi_firma')}?next={reverse('home:consulta_consecutivos')}")
 
     with transaction.atomic():
         consecutivo = get_object_or_404(
@@ -1346,6 +1292,12 @@ def firmar_consecutivo(request, consecutivo_id):
             request,
             f"El {rol_nombre} firmó y autorizó {consecutivo.consecutivo}. Documento PDF generado correctamente.",
         )
+    envio = None
+    if consecutivo.enviar_correo and not consecutivo.fecha_envio:
+        consecutivo.refresh_from_db()
+        envio = enviar_consecutivo_por_correo(consecutivo, request.user)
+        _informar_envio(request, consecutivo, envio)
+    avisos.avisar_firmado(consecutivo, request.user, envio)
     return redirect("home:consulta_consecutivos")
 
 
@@ -1694,9 +1646,9 @@ def tablero_control(request):
     # COMUNICACIONES
     # ------------------------------------------------------
 
-    total_comunicaciones = comunicaciones_cuenta_actual().count()
+    total_comunicaciones = comunicaciones_cuenta_actual().filter(tipo="ENTRADA").count()
 
-    total_radicados = comunicaciones_cuenta_actual().exclude(
+    total_radicados = comunicaciones_cuenta_actual().filter(tipo="ENTRADA").exclude(
         radicado__isnull=True
     ).exclude(
         radicado=""
@@ -1710,13 +1662,13 @@ def tablero_control(request):
     # DELEGACIONES
     # ------------------------------------------------------
 
-    total_delegadas = comunicaciones_cuenta_actual().filter(
+    total_delegadas = comunicaciones_cuenta_actual().filter(tipo="ENTRADA").filter(
         estado="DELEGADO"
     ).count()
 
     asignaciones_activas = Asignacion.objects.filter(
         activa=True,
-        comunicacion__in=comunicaciones_cuenta_actual(),
+        comunicacion__in=comunicaciones_cuenta_actual().filter(tipo="ENTRADA"),
     ).count()
 
     responsables_activos = Responsable.objects.count()
@@ -1725,7 +1677,7 @@ def tablero_control(request):
     # PENDIENTES
     # ------------------------------------------------------
 
-    total_pendientes = comunicaciones_cuenta_actual().filter(
+    total_pendientes = comunicaciones_cuenta_actual().filter(tipo="ENTRADA").filter(
         estado__in=["NUEVO", "PENDIENTE"]
     ).count()
 
@@ -1733,14 +1685,11 @@ def tablero_control(request):
     # CONSECUTIVOS
     # ------------------------------------------------------
 
-    total_consecutivos = comunicaciones_cuenta_actual().exclude(
-        consecutivo__isnull=True
-    ).exclude(
-        consecutivo=""
-    ).count()
+    # Consecutivos = salidas oficiales (respuestas y generados desde cero).
+    total_consecutivos = consecutivos_cuenta_actual().count()
 
-    total_archivados = comunicaciones_cuenta_actual().filter(
-    es_archivado=True
+    total_archivados = consecutivos_cuenta_actual().filter(
+        archivado="SI"
     ).count()
 
     total_pendientes_archivo = (
@@ -1830,6 +1779,149 @@ def tablero_control(request):
 # AVANCE DE PROYECTO-RPA JEAC  
 # --------------------------------------------------------
 
+def _volver_al_formulario(request, entrada=None):
+    """Tras un error, regresa a la pantalla desde la que se envió el formulario."""
+    siguiente = request.POST.get("next", "")
+    if siguiente and url_has_allowed_host_and_scheme(
+        siguiente, allowed_hosts={request.get_host()}, require_https=request.is_secure()
+    ):
+        return redirect(siguiente)
+    url = reverse("home:consecutivo_consultor")
+    return redirect(f"{url}?entrada_id={entrada.id}" if entrada else url)
+
+
+_PATRON_CORREO = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+
+
+def _correo_de(texto):
+    """Extrae la dirección de 'Nombre <correo@dominio>' o de un texto libre."""
+    coincidencia = _PATRON_CORREO.search(texto or "")
+    return coincidencia.group(0) if coincidencia else ""
+
+
+def enviar_consecutivo_por_correo(consecutivo, usuario=None):
+    """Envía el PDF firmado al destinatario del consecutivo.
+
+    Devuelve (enviado: bool, detalle: str). Un fallo de Gmail no revierte la
+    firma: el documento queda firmado y se puede reenviar.
+    """
+    destinatario = (consecutivo.correo_destinatario or "").strip()
+    if not destinatario:
+        return False, "el consecutivo no tiene correo de destinatario"
+    if consecutivo.estado_flujo != "AUTORIZADO" or not consecutivo.documento:
+        return False, "el documento aún no está firmado"
+
+    datos = extraer_datos_consecutivo(consecutivo)
+    copias = [c for c in _PATRON_CORREO.findall(datos.get("copia", "")) if c.lower() != destinatario.lower()]
+    entrada = consecutivo.comunicacion
+
+    asunto = f"{consecutivo.consecutivo} - {consecutivo.asunto}"
+    if entrada and entrada.radicado:
+        asunto = f"{consecutivo.consecutivo} - Respuesta a {entrada.radicado} - {consecutivo.asunto}"
+
+    lineas = ["Cordial saludo,", ""]
+    if entrada:
+        lineas.append(
+            "En respuesta a su comunicación"
+            + (f" radicada con el número {entrada.radicado}" if entrada.radicado else "")
+            + f" del {timezone.localtime(entrada.fecha).strftime('%d/%m/%Y')}"
+            + (f" (\"{entrada.asunto}\")" if entrada.asunto else "")
+            + f", adjuntamos la comunicación oficial {consecutivo.consecutivo}."
+        )
+    else:
+        lineas.append(f"Adjuntamos la comunicación oficial {consecutivo.consecutivo}: {consecutivo.asunto}.")
+    lineas += [
+        "",
+        "Atentamente,",
+        "",
+        datos.get("nombre_firmante")
+        or (consecutivo.firmado_por.get_full_name() if consecutivo.firmado_por else "")
+        or "",
+        datos.get("cargo_firmante", ""),
+        "",
+        "Este mensaje fue enviado por el Sistema de Gestión de Entradas y Salidas.",
+    ]
+
+    mensaje = EmailMessage()
+    mensaje["To"] = destinatario
+    if copias:
+        mensaje["Cc"] = ", ".join(copias)
+    mensaje["Subject"] = asunto[:500]
+    mensaje.set_content("\n".join(lineas))
+    with consecutivo.documento.open("rb") as pdf:
+        mensaje.add_attachment(
+            pdf.read(), maintype="application", subtype="pdf",
+            filename=f"{consecutivo.consecutivo}.pdf",
+        )
+
+    try:
+        raw = base64.urlsafe_b64encode(mensaje.as_bytes()).decode("utf-8")
+        resultado = _servicio_gmail().users().messages().send(
+            userId="me", body={"raw": raw}
+        ).execute()
+    except Exception as error:
+        if entrada:
+            Historial.objects.create(
+                comunicacion=entrada, usuario=usuario,
+                accion="Error envio respuesta",
+                descripcion=f"{consecutivo.consecutivo} a {destinatario}: {error}",
+            )
+        return False, str(error)
+
+    consecutivo.fecha_envio = timezone.localdate()
+    consecutivo.save(update_fields=["fecha_envio", "fecha_actualizacion"])
+    if entrada:
+        Historial.objects.create(
+            comunicacion=entrada, usuario=usuario,
+            accion="Respuesta enviada",
+            descripcion=(
+                f"{consecutivo.consecutivo} enviado a {destinatario}"
+                + (f" (CC: {', '.join(copias)})" if copias else "")
+                + f" | Gmail ID: {resultado.get('id', 'N/A')}"
+            ),
+        )
+    return True, destinatario + (f" (CC: {', '.join(copias)})" if copias else "")
+
+
+def _informar_envio(request, consecutivo, resultado):
+    enviado, detalle = resultado
+    if enviado:
+        messages.success(request, f"{consecutivo.consecutivo} enviado por correo a {detalle}.")
+    else:
+        messages.warning(
+            request,
+            f"{consecutivo.consecutivo} quedó firmado, pero no se pudo enviar por correo ({detalle}).",
+        )
+
+
+def _contexto_formulario_consecutivo(request, entrada=None):
+    """Datos que necesita el parcial home/partials/form_consecutivo.html."""
+    return {
+        "siguiente_consecutivo": siguiente_consecutivo_global(),
+        "elaboro": (
+            request.user.get_full_name().strip()
+            or request.user.username
+        ),
+        "entrada": entrada,
+        "entrada_id": entrada.id if entrada else "",
+        "es_consultor": request.user.groups.filter(name="Consultor").exists(),
+        "es_administrador": (
+            request.user.is_superuser
+            or request.user.groups.filter(name="Administrador").exists()
+        ),
+        "es_autorizador": es_usuario_autorizador(request.user),
+        "tiene_firma": bool(ruta_firma_de(request.user)),
+        "correo_sugerido": _correo_de(entrada.remitente) if entrada else "",
+        # Solo se ofrecen observaciones de la entrada que todavía no
+        # están vinculadas a otro consecutivo.
+        "observaciones_disponibles": (
+            entrada.observaciones_registro.filter(consecutivo__isnull=True)
+            .select_related("usuario")
+            if entrada else []
+        ),
+    }
+
+
 @login_required
 def consecutivo_consultor(request):
     es_consultor = request.user.groups.filter(name="Consultor").exists()
@@ -1841,43 +1933,10 @@ def consecutivo_consultor(request):
         entrada = Comunicacion.objects.filter(pk=entrada_id, tipo="ENTRADA").first()
 
     if request.method == "GET":
-        anio = timezone.localdate().year
-        ultimo = (
-            Consecutivo.objects.filter(fecha__year=anio)
-            .order_by("-id")
-            .first()
-        )
-        ultimo_numero = 0
-        if ultimo and ultimo.consecutivo:
-            try:
-                ultimo_numero = int(ultimo.consecutivo.split("-")[1])
-            except (ValueError, IndexError):
-                pass
-
         return render(
             request,
             "home/consecutivo_consultor.html",
-            {
-                "siguiente_consecutivo": (
-                    f"N.1.014-{ultimo_numero + 1:04d}-{str(anio)[2:]}"
-                ),
-                "elaboro": (
-                    request.user.get_full_name().strip()
-                    or request.user.username
-                ),
-                "entrada": entrada,
-                "entrada_id": entrada.id if entrada else "",
-                "es_consultor": es_consultor,
-                "es_administrador": es_administrador,
-                "es_autorizador": es_autorizador,
-                # Solo se ofrecen observaciones de la entrada que todavía no
-                # están vinculadas a otro consecutivo.
-                "observaciones_disponibles": (
-                    entrada.observaciones_registro.filter(consecutivo__isnull=True)
-                    .select_related("usuario")
-                    if entrada else []
-                ),
-            },
+            _contexto_formulario_consecutivo(request, entrada),
         )
 
     dirigido_a = request.POST.get("dirigido_a", "").strip()
@@ -1889,7 +1948,22 @@ def consecutivo_consultor(request):
             request,
             "Dirigido a, asunto y contenido son obligatorios.",
         )
-        return render(request, "home/consecutivo_consultor.html")
+        return _volver_al_formulario(request, entrada)
+
+    correo_destinatario = request.POST.get("correo_destinatario", "").strip()
+    enviar_correo = request.POST.get("enviar_correo") == "SI"
+    if correo_destinatario:
+        try:
+            validate_email(correo_destinatario)
+        except ValidationError:
+            messages.error(request, f"El correo del destinatario no es válido: {correo_destinatario}")
+            return _volver_al_formulario(request, entrada)
+    if enviar_correo and not correo_destinatario:
+        messages.error(request, "Para enviar por correo indique el correo del destinatario.")
+        return _volver_al_formulario(request, entrada)
+
+    # Consultor / Administrador firman en el momento si ya cargaron su firma.
+    firma_ahora = es_autorizador and bool(ruta_firma_de(request.user))
     responsable = request.user.get_full_name().strip() or request.user.username
     observacion_ids = request.POST.getlist("observacion_ids")
     observaciones = "\n".join(
@@ -1920,7 +1994,11 @@ def consecutivo_consultor(request):
         "entidad_destinatario": request.POST.get("entidad_destinatario", "").strip(),
         "asunto": asunto,
         "mensaje": mensaje,
-        "nombre_firmante": request.POST.get("nombre_firmante", "").strip(),
+        "nombre_firmante": (
+            request.POST.get("nombre_firmante", "").strip()
+            or request.user.get_full_name().strip()
+            or request.user.username
+        ),
         "cargo_firmante": request.POST.get("cargo_firmante", "").strip(),
         "entidad_firmante": request.POST.get("entidad_firmante", "").strip(),
     }
@@ -1940,7 +2018,7 @@ def consecutivo_consultor(request):
 
     if not form.is_valid():
         messages.error(request, "No fue posible validar los datos del consecutivo.")
-        return render(request, "home/consecutivo_consultor.html")
+        return _volver_al_formulario(request, entrada)
 
     try:
         firma_x = min(1, max(0, float(request.POST.get("firma_x", 0.5))))
@@ -1950,31 +2028,17 @@ def consecutivo_consultor(request):
 
     try:
         with transaction.atomic():
-            ultimo = (
-                Consecutivo.objects.select_for_update()
-                .filter(fecha__year=timezone.localdate().year)
-                .order_by("-id")
-                .first()
-            )
-            ultimo_numero = 0
-            if ultimo and ultimo.consecutivo:
-                try:
-                    ultimo_numero = int(ultimo.consecutivo.split("-")[1])
-                except (ValueError, IndexError):
-                    pass
-
-            numero = (
-                f"N.1.014-{ultimo_numero + 1:04d}-"
-                f"{str(timezone.localdate().year)[2:]}"
-            )
+            numero = siguiente_consecutivo_global(bloquear=True)
             consecutivo = form.save(commit=False)
             consecutivo.consecutivo = numero
             consecutivo.usuario = request.user
             consecutivo.firma_x = firma_x
             consecutivo.firma_y = firma_y
             consecutivo.comunicacion = entrada
-            consecutivo.estado_flujo = "AUTORIZADO" if es_consultor else "BORRADOR"
-            if es_consultor:
+            consecutivo.correo_destinatario = correo_destinatario
+            consecutivo.enviar_correo = enviar_correo
+            consecutivo.estado_flujo = "AUTORIZADO" if firma_ahora else "BORRADOR"
+            if firma_ahora:
                 consecutivo.firmado_por = request.user
                 consecutivo.fecha_firma = timezone.now()
             consecutivo.save()
@@ -2012,39 +2076,337 @@ def consecutivo_consultor(request):
                     ),
                 )
 
-            # El PDF con firma representa la autorización del Consultor. Los
-            # demás roles solo dejan el documento como borrador ajustable.
-            if es_consultor:
+            # El PDF con firma representa la autorización de Consultor o
+            # Administrador. Los demás roles dejan un borrador ajustable.
+            if firma_ahora:
                 generar_pdf_consecutivo(consecutivo, datos_documento)
 
         drive_url = (
             subir_consecutivo_a_drive(consecutivo)
-            if es_consultor
+            if firma_ahora
             else None
         )
 
-        if es_consultor and drive_url:
+        if firma_ahora and drive_url:
             mensaje_exito = (
                 f"Consecutivo {numero} autorizado y firmado; "
                 "PDF guardado en Google Drive."
             )
-        elif es_consultor:
+        elif firma_ahora:
             mensaje_exito = (
                 f"Consecutivo {numero} autorizado y firmado, pero no fue "
                 "posible subir el PDF a Drive. Se conserva localmente."
             )
+        elif es_autorizador:
+            mensaje_exito = (
+                f"Consecutivo {numero} guardado como borrador porque usted aún no "
+                "ha cargado su firma. Cárguela en \"Mi firma\" y luego fírmelo "
+                "desde Mis Consecutivos."
+            )
         else:
             mensaje_exito = (
                 f"Consecutivo {numero} guardado como borrador "
-                "para revisión del Consultor."
+                "para revisión y firma del Consultor o Administrador."
             )
 
         messages.success(request, mensaje_exito)
+
+        if not firma_ahora:
+            avisos.avisar_borrador_creado(consecutivo, request.user)
+
+        if firma_ahora and consecutivo.enviar_correo:
+            _informar_envio(request, consecutivo, enviar_consecutivo_por_correo(consecutivo, request.user))
+        siguiente = request.POST.get("next", "")
+        if siguiente and url_has_allowed_host_and_scheme(
+            siguiente,
+            allowed_hosts={request.get_host()},
+            require_https=request.is_secure(),
+        ):
+            return redirect(siguiente)
         return redirect("home:consulta_consecutivos")
     except Exception as error:
         messages.error(
             request,
             f"No fue posible generar el consecutivo: {error}",
         )
-        return render(request, "home/consecutivo_consultor.html")
+        return _volver_al_formulario(request, entrada)
 
+
+# ==========================================================
+# BANDEJA DE RESPUESTA (lista a la izquierda + formulario)
+# ==========================================================
+
+def _entradas_visibles(user):
+    """Mismas reglas de visibilidad por rol que la vista `entrada`."""
+    comunicaciones = (
+        comunicaciones_cuenta_actual()
+        .filter(tipo="ENTRADA")
+        .select_related("responsable", "usuario")
+        .order_by("-fecha")
+    )
+
+    if user.is_superuser or user.groups.filter(name="Administrador").exists():
+        return comunicaciones
+
+    if user.groups.filter(name="Transaccion").exists():
+        return comunicaciones.filter(remitido_transaccion=True)
+
+    if user.groups.filter(name="Operador").exists():
+        delegacion = Q(
+            responsable__usuario=user,
+            responsable__activo=True,
+        ) | Q(
+            asignaciones__responsable__usuario=user,
+            asignaciones__responsable__activo=True,
+            asignaciones__activa=True,
+        )
+        if user.email:
+            delegacion |= Q(
+                responsable__correo__iexact=user.email,
+                responsable__activo=True,
+            ) | Q(
+                asignaciones__responsable__correo__iexact=user.email,
+                asignaciones__responsable__activo=True,
+                asignaciones__activa=True,
+            )
+        return comunicaciones.filter(estado="DELEGADO").filter(delegacion).distinct()
+
+    if user.groups.filter(name="Consultor").exists():
+        return comunicaciones
+
+    return comunicaciones.none()
+
+
+@login_required
+def bandeja_respuesta(request):
+    entradas = _entradas_visibles(request.user)
+
+    filtro = request.GET.get("filtro", "pendientes")
+    if filtro == "pendientes":
+        entradas = entradas.filter(Q(consecutivo__isnull=True) | Q(consecutivo=""))
+    elif filtro == "respondidas":
+        entradas = entradas.exclude(consecutivo__isnull=True).exclude(consecutivo="")
+
+    q = request.GET.get("q", "").strip()
+    if q:
+        entradas = entradas.filter(
+            Q(radicado__icontains=q)
+            | Q(asunto__icontains=q)
+            | Q(remitente__icontains=q)
+        )
+
+    entradas = _con_alertas(entradas)
+
+    seleccionada = None
+    entrada_id = request.GET.get("entrada_id")
+    if entrada_id and entrada_id.isdigit():
+        # Solo puede abrir entradas que su rol le permite ver.
+        seleccionada = (
+            _entradas_visibles(request.user)
+            .filter(pk=entrada_id)
+            .prefetch_related("adjuntos")
+            .first()
+        )
+
+    contexto = {
+        "entradas": entradas[:200],
+        "seleccionada": seleccionada,
+        "filtro": filtro,
+        "q": q,
+    }
+    if seleccionada:
+        contexto.update(_contexto_formulario_consecutivo(request, seleccionada))
+        contexto["next_url"] = request.get_full_path()
+        contexto["respuestas"] = list(
+            seleccionada.consecutivos_relacionados
+            .select_related("usuario", "firmado_por")
+            .order_by("-id")
+        )
+        # Si hay una respuesta sin firmar, el formulario nuevo se pliega para
+        # no generar respuestas duplicadas por error.
+        contexto["respuesta_en_curso"] = any(
+            r.estado_flujo != "AUTORIZADO" for r in contexto["respuestas"]
+        )
+        contexto["asignaciones_activas"] = (
+            seleccionada.asignaciones.filter(activa=True)
+            .select_related("responsable")
+        )
+
+    contexto["volver_url"] = request.get_full_path()
+    contexto["firma_novedades"] = _firma_novedades(request.user)
+    contexto["puede_delegar"] = _puede_delegar(request.user)
+    if contexto["puede_delegar"]:
+        visibles = _entradas_visibles(request.user)
+        contexto["sin_asignar"] = visibles.filter(responsable__isnull=True)[:200]
+        contexto["asignadas"] = (
+            visibles.filter(responsable__isnull=False)
+            .select_related("responsable")[:300]
+        )
+        contexto["responsables"] = (
+            Responsable.objects.filter(activo=True).order_by("nombre")
+        )
+
+    return render(request, "home/bandeja_respuesta.html", contexto)
+
+
+def _puede_delegar(user):
+    return user.is_superuser or user.groups.filter(
+        name__in=["Administrador", "Transaccion"]
+    ).exists()
+
+
+def _notificar_delegacion(comunicacion, responsable):
+    """Envía el correo de delegación; un fallo de Gmail no revierte la asignación."""
+    try:
+        return _enviar_delegacion_gmail(_servicio_gmail(), comunicacion, responsable)
+    except Exception as error:
+        print("NO FUE POSIBLE ENVIAR DELEGACION:", error)
+        return False
+
+
+@login_required
+@require_POST
+def delegar_bandeja(request):
+    """Asigna (sin responsable) o reasigna comunicaciones desde la bandeja."""
+    siguiente = request.POST.get("next", "")
+    if not url_has_allowed_host_and_scheme(
+        siguiente,
+        allowed_hosts={request.get_host()},
+        require_https=request.is_secure(),
+    ):
+        siguiente = reverse("home:bandeja_respuesta")
+
+    if not _puede_delegar(request.user):
+        messages.error(request, "No tiene permisos para delegar comunicaciones.")
+        return redirect(siguiente)
+
+    responsable = Responsable.objects.filter(
+        pk=request.POST.get("responsable_id") or None, activo=True
+    ).first()
+    if not responsable:
+        messages.error(request, "Seleccione un responsable activo.")
+        return redirect(siguiente)
+
+    modo = request.POST.get("modo")
+    observacion = request.POST.get("observacion", "").strip()
+    visibles = _entradas_visibles(request.user)
+    notificar = []
+
+    if modo == "asignar":
+        ids = [i for i in request.POST.getlist("comunicacion_ids") if i.isdigit()]
+        with transaction.atomic():
+            # Solo las que siguen sin responsable (evita pisar a otro usuario
+            # que haya asignado mientras tanto).
+            comunicaciones = list(
+                visibles.filter(pk__in=ids, responsable__isnull=True)
+                .select_for_update()
+            )
+            for comunicacion in comunicaciones:
+                comunicacion.responsable = responsable
+                comunicacion.estado = "DELEGADO"
+                comunicacion.save(update_fields=["responsable", "estado", "fecha_actualizacion"])
+                Asignacion.objects.create(
+                    comunicacion=comunicacion,
+                    responsable=responsable,
+                    usuario_asignador=request.user,
+                    observaciones=observacion,
+                )
+                Historial.objects.create(
+                    comunicacion=comunicacion,
+                    usuario=request.user,
+                    accion="Delegacion manual",
+                    descripcion=(
+                        f"Asignado a {responsable.nombre}"
+                        + (f". Observación: {observacion}" if observacion else "")
+                    ),
+                )
+                notificar.append(comunicacion)
+
+        if not notificar:
+            messages.warning(request, "No se asignó ninguna comunicación (ya tenían responsable o no se seleccionaron).")
+            return redirect(siguiente)
+
+        enviados = sum(_notificar_delegacion(c, responsable) for c in notificar)
+        messages.success(
+            request,
+            f"{len(notificar)} comunicación(es) asignada(s) a {responsable.nombre}. "
+            f"Correos de delegación enviados: {enviados}.",
+        )
+        return redirect(siguiente)
+
+    if modo == "reasignar":
+        comunicacion_id = request.POST.get("comunicacion_id", "")
+        mantener = request.POST.get("mantener_actual") == "1"
+        if not observacion:
+            messages.error(request, "Indique el motivo de la reasignación.")
+            return redirect(siguiente)
+
+        with transaction.atomic():
+            comunicacion = (
+                visibles.filter(pk=comunicacion_id if comunicacion_id.isdigit() else None)
+                .select_related("responsable")
+                .select_for_update()
+                .first()
+            )
+            if not comunicacion:
+                messages.error(request, "La comunicación no existe o no tiene acceso a ella.")
+                return redirect(siguiente)
+
+            anterior = comunicacion.responsable
+            ya_activa = comunicacion.asignaciones.filter(
+                responsable=responsable, activa=True
+            ).exists()
+            if (anterior and anterior.pk == responsable.pk) or (mantener and ya_activa):
+                messages.warning(request, f"{responsable.nombre} ya es responsable de esta comunicación.")
+                return redirect(siguiente)
+
+            if mantener:
+                # Se agrega como responsable adicional; el principal no cambia.
+                descripcion = f"Se agregó a {responsable.nombre} (se mantiene {anterior.nombre if anterior else 'sin responsable'})"
+            else:
+                comunicacion.asignaciones.filter(activa=True).update(activa=False)
+                comunicacion.responsable = responsable
+                descripcion = f"De {anterior.nombre if anterior else 'sin responsable'} a {responsable.nombre}"
+
+            if not comunicacion.responsable_id:
+                comunicacion.responsable = responsable
+            comunicacion.estado = "DELEGADO"
+            comunicacion.save(update_fields=["responsable", "estado", "fecha_actualizacion"])
+            Asignacion.objects.create(
+                comunicacion=comunicacion,
+                responsable=responsable,
+                usuario_asignador=request.user,
+                observaciones=observacion,
+            )
+            Historial.objects.create(
+                comunicacion=comunicacion,
+                usuario=request.user,
+                accion="Reasignacion manual",
+                descripcion=f"{descripcion}. Motivo: {observacion}",
+            )
+
+        enviado = _notificar_delegacion(comunicacion, responsable)
+        messages.success(
+            request,
+            f"{comunicacion.radicado or 'La comunicación'} quedó a cargo de {responsable.nombre}."
+            + ("" if enviado else " (No se envió correo: ya se le había notificado o falló Gmail.)"),
+        )
+        return redirect(siguiente)
+
+    messages.error(request, "Acción de delegación no válida.")
+    return redirect(siguiente)
+
+
+# ==========================================================
+# NOVEDADES (actualización automática de Entradas / Bandeja)
+# ==========================================================
+
+def _firma_novedades(user):
+    """Resumen de las entradas visibles: cambia cuando llega un correo nuevo."""
+    datos = _entradas_visibles(user).aggregate(ultimo=Max("id"), total=Count("id", distinct=True))
+    return f"{datos['ultimo'] or 0}:{datos['total'] or 0}"
+
+
+@login_required
+def novedades_entradas(request):
+    return JsonResponse({"firma": _firma_novedades(request.user)})

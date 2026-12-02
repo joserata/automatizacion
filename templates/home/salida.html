@@ -1,7 +1,7 @@
 {% extends 'base.html' %}
 
 {% block title %}
-    Correos salientes
+    Salidas
 {% endblock %}
 
 
@@ -13,49 +13,28 @@
     <!-- ENCABEZADO -->
     <!-- ===================================================== -->
 
-    <div class="d-flex justify-content-between align-items-center mb-3">
+    <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
 
         <div>
             <h2 class="mb-1">
                 <i class="bi bi-send"></i>
-                Correos salientes
+                Salidas
             </h2>
 
             <small class="text-muted">
-                Consulta de comunicaciones de salida
+                Comunicaciones oficiales con consecutivo: respuestas a radicados y consecutivos generados desde cero.
             </small>
         </div>
 
-
-        <div>
-
-            <form
-                method="post"
-                action="{% url 'home:sincronizar_correo' %}"
-                class="d-inline"
-            >
-
-                {% csrf_token %}
-
-                <input
-                    type="hidden"
-                    name="next"
-                    value="{{ request.path }}"
-                >
-
-                <button
-                    type="submit"
-                    class="btn btn-primary"
-                >
-
-                    <i class="bi bi-arrow-repeat"></i>
-
-                    Sincronizar Gmail
-
-                </button>
-
-            </form>
-
+        <div class="d-flex gap-2">
+            <a href="{% url 'home:bandeja_respuesta' %}" class="btn btn-outline-primary">
+                <i class="bi bi-reply"></i>
+                Responder radicados
+            </a>
+            <a href="{% url 'home:consecutivo_consultor' %}" class="btn btn-primary">
+                <i class="bi bi-plus-circle"></i>
+                Nuevo consecutivo
+            </a>
         </div>
 
     </div>
@@ -65,251 +44,146 @@
     <!-- TABLA -->
     <!-- ===================================================== -->
 
-    <div class="container-fluid">
-
-        <div class="card-body">
-
-            <div class="table-responsive">
-
-                <table
-                    id="tablaSalida"
-                    class="table table-striped table-bordered table-hover align-middle w-100"
-                >
-
-                    <thead class="table-success">
-
-                        <tr>
-
-                            <th
-                                style="width:40px;"
-                                class="text-center"
-                            >
-
-                                <input
-                                    type="checkbox"
-                                    id="checkTodos"
-                                    class="form-check-input"
-                                >
-
-                            </th>
-
-
-                            <th>
-                                Consecutivo
-                            </th>
-
-
-                            <th>
-                                Fecha
-                            </th>
-
-
-                            <th>
-                                Destino
-                            </th>
-
-
-                            <th>
-                                Asunto
-                            </th>
-
-
-                            <th
-                                class="text-center"
-                            >
-                                Adjuntos
-                            </th>
-
-
-                            <th
-                                class="text-center"
-                            >
-                                Evidencia
-                            </th>
-
-                        </tr>
-
-                    </thead>
-
-
-                    <tbody>
-
-                    {% for correo in comunicaciones %}
-
-                        <tr>
-
-                            <!-- ================================= -->
-                            <!-- SELECCIÓN -->
-                            <!-- ================================= -->
-
-                            <td class="text-center">
-
-                                <input
-                                    type="checkbox"
-                                    class="form-check-input seleccionar"
-                                    value="{{ correo.id }}"
-                                >
-
-                            </td>
-
-
-                            <!-- ================================= -->
-                            <!-- CONSECUTIVO -->
-                            <!-- ================================= -->
-
-                            <td>
-
-                                {% if correo.consecutivo %}
-
-                                    <span
-                                        class="badge text-bg-success"
-                                    >
-
-                                        {{ correo.consecutivo }}
-
-                                    </span>
-
-                                {% else %}
-
-                                    <span class="text-muted">
-                                        —
-                                    </span>
-
-                                {% endif %}
-
-                            </td>
-
-
-                            <!-- ================================= -->
-                            <!-- FECHA -->
-                            <!-- ================================= -->
-
-                            <td>
-
-                                {% if correo.fecha %}
-
-                                    {{ correo.fecha|date:"d/m/Y H:i" }}
-
-                                {% else %}
-
-                                    <span class="text-muted">
-                                        —
-                                    </span>
-
-                                {% endif %}
-
-                            </td>
-
-
-                            <!-- ================================= -->
-                            <!-- DESTINATARIO -->
-                            <!-- ================================= -->
-
-                            <td>
-
-                                {{ correo.destinatarios|default:"—" }}
-
-                            </td>
-
-
-                            <!-- ================================= -->
-                            <!-- ASUNTO -->
-                            <!-- ================================= -->
-
-                            <td>
-
-                                {{ correo.asunto|default:"(Sin asunto)" }}
-
-                            </td>
-
-
-                            <!-- ================================= -->
-                            <!-- ADJUNTOS -->
-                            <!-- ================================= -->
-
-                            <td class="text-center">
-
-                                {% if correo.tiene_adjuntos %}
-
-                                    <span
-                                        class="badge bg-warning text-dark"
-                                        title="Cantidad de adjuntos"
-                                    >
-
-                                        <i class="bi bi-paperclip"></i>
-
-                                        {{ correo.adjuntos.count }}
-
-                                    </span>
-
-                                {% else %}
-
-                                    <span class="text-muted">
-                                        —
-                                    </span>
-
-                                {% endif %}
-
-                            </td>
-
-
-                            <!-- ================================= -->
-                            <!-- EVIDENCIA GOOGLE DRIVE -->
-                            <!-- ================================= -->
-
-                            <td class="text-center">
-
-                                {% if correo.drive_url %}
-
-                                    <a
-                                        href="{{ correo.drive_url }}"
-                                        target="_blank"
-                                        rel="noopener noreferrer"
-                                        class="btn btn-outline-danger btn-sm"
-                                        title="Abrir PDF en Google Drive"
-                                    >
-
-                                        <i class="bi bi-file-earmark-pdf"></i>
-
-                                    </a>
-
-                                {% else %}
-
-                                    <span
-                                        class="text-muted"
-                                        title="No existe evidencia en Google Drive"
-                                    >
-
-                                        No generado
-
-                                    </span>
-
-                                {% endif %}
-
-                            </td>
-
-                        </tr>
-
-                    {% endfor %}
-
-                    </tbody>
-
-                </table>
-
-            </div>
-
-        </div>
+    <div class="table-responsive">
+
+        <table
+            id="tablaSalida"
+            class="table table-striped table-bordered table-hover align-middle w-100"
+        >
+
+            <thead class="table-success">
+                <tr>
+                    <th>Consecutivo</th>
+                    <th>Tipo</th>
+                    <th>Fecha</th>
+                    <th>Dirigido a</th>
+                    <th>Asunto</th>
+                    <th>Elaboró</th>
+                    <th class="text-center">Estado</th>
+                    <th>Envío</th>
+                    <th class="text-center">Documento</th>
+                </tr>
+            </thead>
+
+            <tbody>
+
+            {% for c in consecutivos %}
+
+                <tr>
+
+                    <!-- CONSECUTIVO -->
+                    <td data-order="{{ c.consecutivo }}">
+                        <span class="chip chip-verde">{{ c.consecutivo }}</span>
+                    </td>
+
+                    <!-- TIPO -->
+                    <td>
+                        {% if c.comunicacion %}
+                            <span class="d-block small text-muted">Respuesta a</span>
+                            <a href="{% url 'home:bandeja_respuesta' %}?filtro=todas&entrada_id={{ c.comunicacion.id }}"
+                               class="fw-semibold">
+                                {{ c.comunicacion.radicado|default:"Comunicación sin radicado" }}
+                            </a>
+                        {% else %}
+                            <span class="small">Desde cero</span>
+                        {% endif %}
+                    </td>
+
+                    <!-- FECHA -->
+                    <td data-order="{{ c.fecha_creacion|date:'Y-m-d H:i:s' }}">
+                        {{ c.fecha|date:"d/m/Y" }}
+                    </td>
+
+                    <!-- DIRIGIDO A -->
+                    <td>{{ c.dirigido_a|default:"—" }}</td>
+
+                    <!-- ASUNTO -->
+                    <td>{{ c.asunto|default:"(Sin asunto)" }}</td>
+
+                    <!-- ELABORÓ -->
+                    <td>
+                        {% if c.usuario %}
+                            {{ c.usuario.get_full_name|default:c.usuario.username }}
+                        {% else %}
+                            {{ c.funcionario_responsable|default:"—" }}
+                        {% endif %}
+                    </td>
+
+                    <!-- ESTADO -->
+                    <td class="text-center">
+                        {% if c.estado_flujo == "AUTORIZADO" %}
+                            <span class="chip chip-verde"><i class="bi bi-pen"></i> Firmado</span>
+                        {% elif c.estado_flujo == "EN_TRAMITE" %}
+                            <span class="chip chip-amarillo">En trámite</span>
+                        {% else %}
+                            <span class="chip chip-gris">Borrador</span>
+                        {% endif %}
+                    </td>
+
+                    <!-- ENVÍO POR CORREO -->
+                    <td class="small">
+                        {% if c.fecha_envio %}
+                            <span class="chip chip-verde"><i class="bi bi-check-circle-fill"></i> Enviado</span>
+                            <span class="d-block text-muted mt-1">a {{ c.correo_destinatario|default:"—" }}<br>el {{ c.fecha_envio|date:"d/m/Y" }}</span>
+                        {% elif c.enviar_correo and c.estado_flujo == "AUTORIZADO" %}
+                            <span class="chip chip-rojo-suave"><i class="bi bi-exclamation-triangle-fill"></i> No se pudo enviar</span>
+                            <span class="d-block text-muted mt-1">a {{ c.correo_destinatario }}</span>
+                        {% elif c.enviar_correo %}
+                            <span class="chip chip-amarillo"><i class="bi bi-hourglass-split"></i> Se enviará al firmar</span>
+                            <span class="d-block text-muted mt-1">a {{ c.correo_destinatario }}</span>
+                        {% else %}
+                            <span class="text-muted">— No se envía</span>
+                        {% endif %}
+                    </td>
+
+                    <!-- DOCUMENTO -->
+                    <td class="text-center text-nowrap">
+                        {% if c.ubicacion|slice:":4" == "http" %}
+                            <a href="{{ c.ubicacion }}" target="_blank" rel="noopener noreferrer"
+                               class="btn btn-outline-danger btn-sm" title="Abrir PDF en Google Drive">
+                                <i class="bi bi-google"></i> Drive
+                            </a>
+                        {% endif %}
+                        {% if c.documento %}
+                            <a href="{% url 'home:ver_documento_consecutivo' c.id %}" target="_blank"
+                               rel="noopener noreferrer"
+                               class="btn btn-outline-secondary btn-sm" title="Ver PDF">
+                                <i class="bi bi-file-earmark-pdf"></i>
+                            </a>
+                        {% endif %}
+                        {% if not c.documento and c.ubicacion|slice:":4" != "http" %}
+                            <span class="text-muted small">Pendiente de firma</span>
+                        {% endif %}
+                    </td>
+
+                </tr>
+
+            {% endfor %}
+
+            </tbody>
+
+        </table>
 
     </div>
 
 </div>
 
+<style>
+/* Etiquetas propias: el kit UNAL redefine .badge */
+.chip {
+    display: inline-flex; align-items: center; gap: 3px;
+    padding: 2px 8px; border-radius: 10px;
+    font-size: .8rem; font-weight: 700; line-height: 1.5;
+    white-space: nowrap;
+}
+.chip-verde { background: #d1e7dd; color: #0a3622; }
+.chip-gris { background: #e9ecef; color: #495057; }
+.chip-amarillo { background: #fff3cd; color: #664d03; }
+.chip-rojo-suave { background: #f8d7da; color: #842029; }
+</style>
+
 {% endblock %}
 
-
-<!-- ========================================================= -->
-<!-- DATATABLES CSS -->
-<!-- ========================================================= -->
 
 {% block extra_css %}
 
@@ -318,160 +192,34 @@
     href="https://cdn.datatables.net/2.3.2/css/dataTables.bootstrap5.min.css"
 >
 
-<link
-    rel="stylesheet"
-    href="https://cdn.datatables.net/responsive/3.0.5/css/responsive.bootstrap5.min.css"
->
-
 {% endblock %}
 
-
-<!-- ========================================================= -->
-<!-- DATATABLES JS -->
-<!-- ========================================================= -->
 
 {% block extra_js %}
 
 <script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
-
 <script src="https://cdn.datatables.net/2.3.2/js/dataTables.min.js"></script>
-
 <script src="https://cdn.datatables.net/2.3.2/js/dataTables.bootstrap5.min.js"></script>
 
-<script src="https://cdn.datatables.net/responsive/3.0.5/js/dataTables.responsive.min.js"></script>
-
-<script src="https://cdn.datatables.net/responsive/3.0.5/js/responsive.bootstrap5.min.js"></script>
-
-
 <script>
-
 $(document).ready(function () {
-
-    /* ===================================================== */
-    /* DATATABLE */
-    /* ===================================================== */
-
-    const tabla = $('#tablaSalida').DataTable({
-
-        responsive: true,
-
+    $('#tablaSalida').DataTable({
         autoWidth: false,
-
         pageLength: 10,
-
         lengthMenu: [
             [10, 25, 50, 100, -1],
             [10, 25, 50, 100, "Todos"]
         ],
-
-        order: [
-            [2, "desc"]
-        ],
-
+        order: [[2, "desc"]],
         columnDefs: [
-
-            {
-                targets: 0,
-                orderable: false,
-                searchable: false
-            },
-
-            {
-                targets: 5,
-                orderable: false,
-                searchable: false
-            },
-
-            {
-                targets: 6,
-                orderable: false,
-                searchable: false
-            }
-
+            { targets: 8, orderable: false, searchable: false }
         ],
-
         language: {
-
             url: "https://cdn.datatables.net/plug-ins/2.3.2/i18n/es-ES.json",
-
-            emptyTable: "No existen correos salientes para mostrar.",
-
-            zeroRecords: "No se encontraron registros.",
-
-            info: "Mostrando _START_ a _END_ de _TOTAL_ registros",
-
-            infoEmpty: "Mostrando 0 a 0 de 0 registros",
-
-            lengthMenu: "Mostrar _MENU_ registros",
-
-            search: "Buscar:"
-
+            emptyTable: "Aún no hay salidas con consecutivo para mostrar."
         }
-
     });
-
-
-    /* ===================================================== */
-    /* SELECCIONAR TODOS */
-    /* ===================================================== */
-
-    $('#checkTodos').on('change', function () {
-
-        const seleccionado = $(this).prop('checked');
-
-        /*
-         * Importante:
-         * DataTables puede tener varias páginas.
-         * Por eso usamos todos los checkboxes disponibles
-         * en el DOM actual.
-         */
-
-        $('#tablaSalida tbody .seleccionar').prop(
-            'checked',
-            seleccionado
-        );
-
-    });
-
-
-    /* ===================================================== */
-    /* CONTROL DE CHECK TODOS */
-    /* ===================================================== */
-
-    $('#tablaSalida tbody').on(
-        'change',
-        '.seleccionar',
-        function () {
-
-            const total = $('#tablaSalida tbody .seleccionar').length;
-
-            const seleccionados =
-                $('#tablaSalida tbody .seleccionar:checked').length;
-
-            $('#checkTodos').prop(
-                'checked',
-                total > 0 && total === seleccionados
-            );
-
-        }
-    );
-
-
-    /* ===================================================== */
-    /* REINICIAR CHECKBOX AL CAMBIAR DE PÁGINA */
-    /* ===================================================== */
-
-    tabla.on(
-        'draw',
-        function () {
-
-            $('#checkTodos').prop('checked', false);
-
-        }
-    );
-
 });
-
 </script>
 
 {% endblock %}

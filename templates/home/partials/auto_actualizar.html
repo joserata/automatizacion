@@ -1,0 +1,71 @@
+{% comment %}
+Actualización automática de la lista de entradas.
+
+Cada 30 segundos pregunta al servidor si llegaron correos nuevos. Si la página
+está libre, se recarga sola; si el usuario está trabajando (escribiendo una
+respuesta, con filas seleccionadas o con una ventana abierta), solo muestra un
+aviso para que actualice cuando quiera. Cada página puede definir
+window.paginaOcupada() para indicar cuándo no debe recargarse.
+{% endcomment %}
+<div id="avisoNovedades" class="aviso-novedades" role="status" aria-live="polite" hidden>
+    <i class="bi bi-envelope-arrow-down-fill"></i>
+    <span>Llegó un correo nuevo.</span>
+    <button type="button" class="btn btn-sm btn-light" onclick="location.reload()">Actualizar</button>
+</div>
+
+<style>
+.aviso-novedades {
+    position: fixed;
+    top: 20px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 1080;
+    display: flex;
+    align-items: center;
+    gap: .6rem;
+    background: #198754;
+    color: #fff;
+    padding: .55rem .9rem;
+    border-radius: 2rem;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, .25);
+    font-size: .92rem;
+}
+.aviso-novedades[hidden] { display: none; }
+</style>
+
+<script>
+(function () {
+    const url = "{% url 'home:novedades_entradas' %}";
+    let firmaActual = "{{ firma_novedades|escapejs }}";
+    const aviso = document.getElementById("avisoNovedades");
+
+    const ocupada = () => {
+        if (document.querySelector(".modal.show")) return true;
+        const activo = document.activeElement;
+        if (activo && ["INPUT", "TEXTAREA", "SELECT"].includes(activo.tagName)) return true;
+        return typeof window.paginaOcupada === "function" && window.paginaOcupada();
+    };
+
+    async function revisar() {
+        if (document.hidden) return;
+        try {
+            const respuesta = await fetch(url, { credentials: "same-origin" });
+            if (!respuesta.ok) return;
+            const { firma } = await respuesta.json();
+            if (!firma || firma === firmaActual) return;
+            firmaActual = firma;
+            if (ocupada()) {
+                aviso.hidden = false;
+            } else {
+                location.reload();
+            }
+        } catch (e) {
+            // Sin conexión momentánea: se intenta en el siguiente ciclo.
+        }
+    }
+
+    setInterval(revisar, 30000);
+    // Al volver a la pestaña, revisa de inmediato.
+    document.addEventListener("visibilitychange", () => { if (!document.hidden) revisar(); });
+})();
+</script>

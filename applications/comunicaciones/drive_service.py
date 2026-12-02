@@ -56,6 +56,9 @@ def obtener_servicio_drive():
         config/google_drive_token.json
     """
 
+    if getattr(settings, "EN_PRUEBAS", False):
+        raise RuntimeError("Google deshabilitado durante las pruebas automáticas.")
+
     creds = None
 
     # ------------------------------------------------------

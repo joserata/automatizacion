@@ -22,7 +22,7 @@ def _texto(canvas_pdf, texto, x, y, ancho, interlineado=15):
 
 
 def generar_pdf_consecutivo(consecutivo, datos):
-    """Crea y adjunta el PDF del consecutivo, con la firma de static/images/firma.png.
+    """Crea y adjunta el PDF del consecutivo, con la firma de quien lo autoriza.
 
     La posición recibida está limitada al bloque de firma (valores entre 0 y 1),
     por lo que la firma nunca se puede salir de su área en el documento final.
@@ -70,8 +70,10 @@ def generar_pdf_consecutivo(consecutivo, datos):
 
     pdf.drawString(margen, y, "Cordialmente,")
     bloque_y = y - 120
-    # Se prioriza la firma JPG indicada en el proyecto; PNG queda como respaldo.
-    firma = finders.find("images/firma.jpg") or finders.find("images/firma.png")
+    # Firma de quien autoriza (cargada en "Mi firma"). Sin firma no se estampa
+    # imagen: las vistas impiden firmar a quien no la ha cargado.
+    from applications.usuarios.models import ruta_firma_de
+    firma = ruta_firma_de(consecutivo.firmado_por)
     if firma:
         firma_x = min(1, max(0, float(consecutivo.firma_x)))
         firma_y = min(1, max(0, float(consecutivo.firma_y)))

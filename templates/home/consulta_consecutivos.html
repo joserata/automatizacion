@@ -204,7 +204,7 @@
                                     <button type="button" class="btn btn-sm btn-warning mb-2" disabled>
                                         <i class="bi bi-hourglass-split"></i> En trámite
                                     </button>
-                                    {% if es_consultor %}
+                                    {% if es_autorizador %}
                                         <form method="post" action="{% url 'home:cerrar_observaciones_consecutivo' consecutivo.id %}">
                                             {% csrf_token %}
                                             <button type="submit" class="btn btn-sm btn-outline-success mb-2">
@@ -212,7 +212,7 @@
                                             </button>
                                         </form>
                                     {% endif %}
-                                {% elif es_consultor and consecutivo.estado_flujo != "AUTORIZADO" %}
+                                {% elif es_autorizador and consecutivo.estado_flujo != "AUTORIZADO" %}
                                 <button type="button"
                                         class="btn btn-sm btn-outline-primary mb-2"
                                         data-bs-toggle="modal"
