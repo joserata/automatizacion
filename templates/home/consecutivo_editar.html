@@ -104,7 +104,7 @@
 
                         <div>
                             <strong>
-                                {{ observacion.usuario.get_full_name|default:observacion.usuario.username }}
+                                {% if observacion.usuario %}{{ observacion.usuario.get_full_name|default:observacion.usuario.username }}{% else %}Usuario eliminado{% endif %}
                             </strong>
                         </div>
 
@@ -149,7 +149,7 @@
 
 
     <!-- FORMULARIO DE EDICIÓN -->
-    <form method="POST">
+    <form method="POST" enctype="multipart/form-data">
 
         {% csrf_token %}
 
@@ -387,6 +387,32 @@
 
                     </div>
 
+                </div>
+
+
+                <!-- ANEXOS -->
+                <div class="mb-3">
+                    <label class="form-label">Anexos</label>
+                    {% for anexo in anexos %}
+                        <div class="form-check">
+                            <input class="form-check-input" type="checkbox" name="eliminar_anexos"
+                                   value="{{ anexo.id }}" id="eliminarAnexo{{ anexo.id }}">
+                            <label class="form-check-label" for="eliminarAnexo{{ anexo.id }}">
+                                Quitar
+                                <a href="{% url 'home:ver_anexo_consecutivo' anexo.id %}" target="_blank" rel="noopener noreferrer">
+                                    <i class="bi bi-paperclip"></i> {{ anexo.nombre }}
+                                </a>
+                                <span class="text-muted small">({{ anexo.tamano|filesizeformat }})</span>
+                            </label>
+                        </div>
+                    {% empty %}
+                        <p class="text-muted small mb-1">Este consecutivo no tiene anexos.</p>
+                    {% endfor %}
+                    <input type="file" name="anexos" class="form-control mt-2" multiple>
+                    <div class="form-text">
+                        Agregue anexos si hace falta. Se envían con el PDF firmado y se guardan con él
+                        en un paquete .zip. Máximo 20 MB por archivo y 24 MB en total.
+                    </div>
                 </div>
 
 

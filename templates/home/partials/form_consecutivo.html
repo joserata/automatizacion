@@ -14,6 +14,7 @@
 
     <form method="POST"
           action="{% url 'home:consecutivo_consultor' %}"
+          enctype="multipart/form-data"
           id="formConsecutivo">
 
         {% csrf_token %}
@@ -47,17 +48,28 @@
                     <!-- DESTINATARIO -->
                     <div class="col-md-6">
 
-                        <label class="form-label fw-semibold">
+                        <label class="form-label fw-semibold" for="dirigidoA">
                             Dirigido a
                         </label>
 
-                        <input
-                            type="text"
-                            name="dirigido_a"
-                            class="form-control"
-                            placeholder="Nombre del destinatario"
-                            required
-                        >
+                        <div class="contacto-buscador">
+                            <input
+                                type="text"
+                                name="dirigido_a"
+                                id="dirigidoA"
+                                class="form-control"
+                                placeholder="Nombre del destinatario"
+                                autocomplete="off"
+                                role="combobox"
+                                aria-autocomplete="list"
+                                aria-expanded="false"
+                                aria-controls="sugerenciasContacto"
+                                data-url="{% url 'home:buscar_contactos' %}"
+                                required
+                            >
+                            <ul class="contacto-sugerencias" id="sugerenciasContacto" role="listbox" hidden></ul>
+                        </div>
+                        <small class="text-muted">Escriba 2 letras para buscar en destinatarios y remitentes anteriores.</small>
 
                     </div>
 
@@ -307,6 +319,22 @@
         {% endif %}
 
 
+        <!-- ANEXOS -->
+        <div class="container border-0 mb-4">
+            <div class="card-header bg-white border-0 pt-4 px-4">
+                <h5 class="fw-bold mb-1">Anexos <span class="text-muted fw-normal small">(opcional)</span></h5>
+                <p class="text-muted small mb-0">
+                    Se envían junto con el PDF firmado y se guardan con él en un paquete .zip.
+                    Máximo 20 MB por archivo y 24 MB en total.
+                </p>
+            </div>
+            <div class="card-body px-4">
+                <input type="file" name="anexos" id="anexos" class="form-control" multiple>
+                <ul class="list-unstyled small text-muted mt-2 mb-0" id="listaAnexos"></ul>
+            </div>
+        </div>
+
+
         <!-- OPCIONES -->
         <div class="container border-0 mb-4">
 
@@ -485,6 +513,18 @@
 .aviso-info { background: #e7f1ff; border: 1px solid #b6d4fe; color: #084298; }
 .aviso-alerta { background: #fff3cd; border: 1px solid #ffda6a; color: #664d03; }
 .aviso-error { background: #f8d7da; border: 1px solid #f1aeb5; color: #842029; }
+.contacto-buscador { position: relative; }
+.contacto-sugerencias {
+    position: absolute; z-index: 1050; left: 0; right: 0; top: 100%;
+    margin: 2px 0 0; padding: 4px 0; list-style: none;
+    background: #fff; border: 1px solid #ced4da; border-radius: .375rem;
+    box-shadow: 0 6px 18px rgba(0,0,0,.12); max-height: 300px; overflow-y: auto;
+}
+.contacto-sugerencias li { padding: .4rem .75rem; cursor: pointer; line-height: 1.25; }
+.contacto-sugerencias li.activa, .contacto-sugerencias li:hover { background: #e7f1ff; }
+.contacto-sugerencias .detalle { display: block; font-size: .8rem; color: #6c757d; }
+.contacto-sugerencias .origen { float: right; font-size: .7rem; color: #6c757d; }
+.contacto-sugerencias .vacio { color: #6c757d; cursor: default; font-size: .85rem; }
 #formConsecutivo .campo-invalido { border-color: #dc3545 !important; box-shadow: 0 0 0 .2rem rgba(220, 53, 69, .2); }
 
 .document-preview {
@@ -641,7 +681,7 @@
     const form = document.getElementById("formConsecutivo");
     const boton = document.getElementById("btnGenerar");
     const caja = document.getElementById("erroresForm");
-    const nombres = { mensaje: "Contenido de la comunicación" };
+    const nombres = { mensaje: "Contenido de la comunicación", anexos: "Anexos (tamaño)" };
     let faltantes = [];
 
     const etiqueta = (campo) => {
@@ -673,6 +713,145 @@
         boton.disabled = true;
         boton.textContent = "Generando… (puede tardar unos segundos)";
     });
+})();
+
+// Anexos: lista de lo elegido y aviso inmediato si se pasa del límite
+// (el servidor también lo valida).
+(function () {
+    const entrada = document.getElementById("anexos");
+    const lista = document.getElementById("listaAnexos");
+    if (!entrada) return;
+    const MB = 1024 * 1024, MAX_ARCHIVO = 20 * MB, MAX_TOTAL = 24 * MB;
+    const tamano = (b) => b >= MB ? (b / MB).toFixed(1) + " MB" : Math.max(1, Math.round(b / 1024)) + " KB";
+    entrada.addEventListener("change", () => {
+        lista.textContent = "";
+        let total = 0, error = "";
+        for (const f of entrada.files) {
+            total += f.size;
+            const li = document.createElement("li");
+            li.textContent = "📎 " + f.name + " (" + tamano(f.size) + ")";
+            lista.appendChild(li);
+            if (f.size > MAX_ARCHIVO) error = f.name + " supera 20 MB.";
+        }
+        if (!error && total > MAX_TOTAL) error = "Los anexos suman " + tamano(total) + "; el máximo es 24 MB.";
+        entrada.setCustomValidity(error);
+        entrada.classList.toggle("campo-invalido", !!error);
+        if (error) entrada.reportValidity();
+    });
+})();
+
+// Búsqueda de contactos para "Dirigido a": al elegir uno se completan
+// cargo, entidad y correo (sin pisar lo que el usuario ya escribió en ellos,
+// salvo el correo si venía vacío). El campo sigue aceptando texto libre.
+(function () {
+    const campo = document.getElementById("dirigidoA");
+    const lista = document.getElementById("sugerenciasContacto");
+    if (!campo || !lista) return;
+    const form = campo.form;
+    let resultados = [], activa = -1, temporizador = null, peticion = null;
+
+    const cerrar = () => {
+        lista.hidden = true;
+        lista.textContent = "";
+        campo.setAttribute("aria-expanded", "false");
+        activa = -1;
+    };
+
+    const completar = (nombreCampo, valor) => {
+        const destino = form.querySelector(`[name='${nombreCampo}']`);
+        if (destino && valor && !destino.value.trim()) {
+            destino.value = valor;
+            destino.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+    };
+
+    const elegir = (i) => {
+        const c = resultados[i];
+        if (!c) return;
+        campo.value = c.nombre;
+        completar("cargo_destinatario", c.cargo);
+        completar("entidad_destinatario", c.entidad);
+        completar("correo_destinatario", c.correo);
+        campo.classList.remove("campo-invalido");
+        cerrar();
+    };
+
+    const marcar = (i) => {
+        const items = lista.querySelectorAll("li[data-i]");
+        items.forEach((li) => li.classList.remove("activa"));
+        activa = i;
+        if (items[i]) {
+            items[i].classList.add("activa");
+            items[i].scrollIntoView({ block: "nearest" });
+        }
+    };
+
+    const pintar = () => {
+        lista.textContent = "";
+        if (!resultados.length) {
+            const li = document.createElement("li");
+            li.className = "vacio";
+            li.textContent = "Sin coincidencias: se usará el nombre escrito.";
+            lista.appendChild(li);
+        }
+        resultados.forEach((c, i) => {
+            const li = document.createElement("li");
+            li.dataset.i = i;
+            li.setAttribute("role", "option");
+            const origen = document.createElement("span");
+            origen.className = "origen";
+            origen.textContent = c.origen;
+            const nombre = document.createElement("strong");
+            nombre.textContent = c.nombre;
+            const detalle = document.createElement("span");
+            detalle.className = "detalle";
+            detalle.textContent = [c.cargo, c.entidad, c.correo].filter(Boolean).join(" · ");
+            li.append(origen, nombre, detalle);
+            // mousedown (no click) para que ocurra antes del blur del campo
+            li.addEventListener("mousedown", (e) => { e.preventDefault(); elegir(i); });
+            lista.appendChild(li);
+        });
+        lista.hidden = false;
+        campo.setAttribute("aria-expanded", "true");
+        activa = -1;
+    };
+
+    const buscar = async () => {
+        const q = campo.value.trim();
+        if (q.length < 2) { cerrar(); return; }
+        peticion?.abort();
+        peticion = new AbortController();
+        try {
+            const r = await fetch(`${campo.dataset.url}?q=${encodeURIComponent(q)}`, {
+                signal: peticion.signal,
+                headers: { "X-Requested-With": "XMLHttpRequest" },
+            });
+            if (!r.ok) { cerrar(); return; }
+            resultados = (await r.json()).resultados || [];
+            if (document.activeElement === campo) pintar();
+        } catch (e) {
+            if (e.name !== "AbortError") cerrar();
+        }
+    };
+
+    campo.addEventListener("input", () => {
+        clearTimeout(temporizador);
+        temporizador = setTimeout(buscar, 250);
+    });
+
+    campo.addEventListener("keydown", (e) => {
+        if (lista.hidden || !resultados.length) {
+            if (e.key === "Escape") cerrar();
+            return;
+        }
+        if (e.key === "ArrowDown") { e.preventDefault(); marcar(Math.min(activa + 1, resultados.length - 1)); }
+        else if (e.key === "ArrowUp") { e.preventDefault(); marcar(Math.max(activa - 1, 0)); }
+        else if (e.key === "Enter" && activa >= 0) { e.preventDefault(); elegir(activa); }
+        else if (e.key === "Escape") cerrar();
+    });
+
+    campo.addEventListener("blur", () => setTimeout(cerrar, 100));
+    form.addEventListener("reset", cerrar);
 })();
 
 (function () {
@@ -874,8 +1053,34 @@ function previsualizarOficio() {
         </div>
     `;
 
-    document.getElementById("previewDocumento").innerHTML = html;
+    const hoja = document.getElementById("previewDocumento");
+    hoja.innerHTML = html;
     activarArrastreFirma();
+
+    // Anexos elegidos: fuera de la hoja (el PDF firmado no los lista), para
+    // que quien revisa sepa qué se enviará junto con el documento.
+    let cajaAnexos = document.getElementById("previewAnexos");
+    if (!cajaAnexos) {
+        cajaAnexos = document.createElement("div");
+        cajaAnexos.id = "previewAnexos";
+        cajaAnexos.className = "alert alert-secondary small mt-3 mb-0";
+        hoja.insertAdjacentElement("afterend", cajaAnexos);
+    }
+    const archivos = Array.from(document.getElementById("anexos")?.files || []);
+    cajaAnexos.hidden = !archivos.length;
+    cajaAnexos.textContent = "";
+    if (archivos.length) {
+        const titulo = document.createElement("strong");
+        titulo.textContent = `Se enviarán ${archivos.length} anexo(s) con el PDF firmado y se guardarán con él en un .zip:`;
+        const lista = document.createElement("ul");
+        lista.className = "mb-0 mt-1";
+        archivos.forEach((f) => {
+            const li = document.createElement("li");
+            li.textContent = f.name;
+            lista.appendChild(li);
+        });
+        cajaAnexos.append(titulo, lista);
+    }
 
     new bootstrap.Modal(document.getElementById("modalPreview")).show();
 

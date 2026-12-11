@@ -23,6 +23,7 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
 from applications.comunicaciones.forms import (
+    AreaForm,
     FiltroDelegacionForm,
     ReglaForm,
     ResponsableForm,
@@ -30,7 +31,9 @@ from applications.comunicaciones.forms import (
 from applications.comunicaciones.forms_consecutivo import ConsecutivoForm
 from applications.comunicaciones.models import (
     Adjunto,
+    AdjuntoConsecutivo,
     Alerta,
+    Area,
     Asignacion,
     Comunicacion,
     ComunicacionObservacion,
@@ -43,6 +46,7 @@ from applications.comunicaciones.models import (
 from applications.comunicaciones.numeracion import (
     siguiente_consecutivo as siguiente_consecutivo_global,
 )
+from applications.comunicaciones.paquetes import nombre_seguro, tipo_mime, validar_anexos
 from applications.comunicaciones.pdf_consecutivo import generar_pdf_consecutivo
 from applications.comunicaciones.services import (
     ACCIONES_DELEGACION_MANUAL,
@@ -56,7 +60,13 @@ from applications.usuarios.models import ruta_firma_de
 
 from . import avisos
 from .dashboard import Dashboard
-from .services import comunicaciones_cuenta_actual, consecutivos_cuenta_actual
+from .services import (
+    comunicaciones_cuenta_actual,
+    consecutivos_cuenta_actual,
+    entradas_visibles,
+    sin_bloqueo_de_seguridad,
+    sin_delegar,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -104,9 +114,10 @@ def _alertas_por_vencer(comunicaciones):
 def _rango_local(dias=1, desde=None):
     """(inicio, fin) en hora de Colombia, como datetimes con zona horaria.
 
-    Se filtra por rango porque el MySQL del proyecto no tiene cargadas las
-    tablas de zonas horarias: los filtros __date / __year / __month sobre
-    campos fecha-hora devuelven siempre 0.
+    Se filtra por rango (y no con __date / __year / __month) porque así se
+    aprovechan los índices y funciona igual en cualquier motor; en el MySQL
+    que se usaba antes esos filtros devolvían siempre 0 por falta de las
+    tablas de zonas horarias.
     """
     desde = desde or timezone.localdate()
     inicio = timezone.make_aware(datetime.combine(desde, datetime.min.time()))
@@ -135,7 +146,7 @@ def _panel_consultor():
             fecha_creacion__gte=_rango_local()[0],
             fecha_creacion__lt=_rango_local()[1],
         ).count(),
-        "c_sin_asignar": entradas.filter(responsable__isnull=True).count(),
+        "c_sin_asignar": sin_delegar(entradas).count(),
         "c_alertas": por_vencer[:6],
         "c_alertas_total": len(por_vencer),
         "c_lista_por_firmar": (
@@ -194,75 +205,9 @@ def _con_alertas(comunicaciones):
 @login_required
 def entrada(request):
 
-    comunicaciones = (
-        comunicaciones_cuenta_actual()
-        .filter(tipo="ENTRADA")
-        .select_related("responsable", "usuario")
-        .order_by("-fecha")
-    )
-
-    # ======================================================
-    # ADMINISTRADOR
-    # ======================================================
-    # Ve absolutamente todas las entradas.
-    if request.user.is_superuser or request.user.groups.filter(
-        name="Administrador"
-    ).exists():
-
-        pass
-
-    # ======================================================
-    # TRANSACCION
-    # ======================================================
-    elif request.user.groups.filter(name="Transaccion").exists():
-
-        comunicaciones = comunicaciones.filter(
-            remitido_transaccion=True
-        )
-
-    # ======================================================
-    # OPERADOR
-    # ======================================================
-    elif request.user.groups.filter(name="Operador").exists():
-        delegacion_operador = Q(
-            responsable__usuario=request.user,
-            responsable__activo=True,
-        ) | Q(
-            asignaciones__responsable__usuario=request.user,
-            asignaciones__responsable__activo=True,
-            asignaciones__activa=True,
-        )
-
-        if request.user.email:
-            delegacion_operador |= Q(
-                responsable__correo__iexact=request.user.email,
-                responsable__activo=True,
-            ) | Q(
-                asignaciones__responsable__correo__iexact=request.user.email,
-                asignaciones__responsable__activo=True,
-                asignaciones__activa=True,
-            )
-
-        comunicaciones = comunicaciones.filter(
-            estado="DELEGADO",
-        ).filter(delegacion_operador).distinct()
-
-    # ======================================================
-    # CONSULTOR
-    # ======================================================
-    elif request.user.groups.filter(name="Consultor").exists():
-
-        # El consultor puede consultar las entradas.
-        pass
-
-    # ======================================================
-    # CUALQUIER OTRO USUARIO
-    # ======================================================
-    else:
-
-        comunicaciones = comunicaciones.none()
-
-    comunicaciones = _con_alertas(comunicaciones)
+    # Administrador y Consultor: todas · Transacción: remitidas ·
+    # Operador: las que le delegaron · otros: ninguna.
+    comunicaciones = _con_alertas(entradas_visibles(request.user))
 
     responsables = (
         Responsable.objects
@@ -369,9 +314,9 @@ def sincronizar_correo(request):
 def _remitir_a_transaccion(ids, usuario):
     """Marca entradas como remitidas a Transacción y deja registro en el historial."""
     ids = [int(i) for i in ids if str(i).isdigit()]
-    comunicaciones = list(
+    comunicaciones = list(sin_bloqueo_de_seguridad(
         Comunicacion.objects.filter(id__in=ids, tipo="ENTRADA", remitido_transaccion=False)
-    )
+    ))
     ahora = timezone.now()
     with transaction.atomic():
         for comunicacion in comunicaciones:
@@ -440,6 +385,8 @@ def asignar_responsables(request):
             Comunicacion,
             pk=comunicacion_id,
         )
+        if comunicacion.bloqueada_por_seguridad:
+            continue
 
         responsable = get_object_or_404(
             Responsable,
@@ -549,7 +496,7 @@ def reglas(request):
     reglas = (
         Regla.objects
         .select_related("responsable")
-        .order_by("palabra")
+        .order_by("prioridad", "palabra")
     )
 
     return render(
@@ -557,8 +504,26 @@ def reglas(request):
         "home/reglas.html",
         {
             "reglas": reglas,
+            "ayuda_coincidencia": Regla._meta.get_field("coincidencia").help_text,
+            "ayuda_prioridad": Regla._meta.get_field("prioridad").help_text,
+            "areas": Area.objects.prefetch_related("miembros").order_by("nombre"),
+            "responsables": (
+                Responsable.objects.select_related("usuario")
+                .prefetch_related("areas").order_by("nombre")
+            ),
         },
     )
+
+
+@grupo_requerido("Administrador")
+def editar_area(request, area_id=None):
+    area = get_object_or_404(Area, pk=area_id) if area_id else None
+    form = AreaForm(request.POST or None, instance=area)
+    if request.method == "POST" and form.is_valid():
+        guardada = form.save()
+        messages.success(request, f"Área {guardada.nombre} guardada correctamente.")
+        return redirect("home:reglas")
+    return render(request, "home/formulario.html", {"form": form, "titulo": "Área"})
 
 
 @grupo_requerido("Administrador")
@@ -584,6 +549,16 @@ def cambiar_estado_filtro_delegacion(request, filtro_id):
     filtro = get_object_or_404(FiltroDelegacion, pk=filtro_id)
     filtro.activo = not filtro.activo
     filtro.save(update_fields=["activo"])
+    return redirect("home:filtros_delegacion")
+
+
+@grupo_requerido("Administrador")
+@require_POST
+def cambiar_coincidencia_filtro(request, filtro_id):
+    filtro = get_object_or_404(FiltroDelegacion, pk=filtro_id)
+    filtro.coincidencia = "INICIO" if filtro.coincidencia == "EXACTA" else "EXACTA"
+    filtro.save(update_fields=["coincidencia"])
+    messages.success(request, f"El filtro \"{filtro.palabra}\" ahora usa: {filtro.get_coincidencia_display().lower()}.")
     return redirect("home:filtros_delegacion")
 
 
@@ -834,6 +809,20 @@ def subir_consecutivo_a_drive(consecutivo):
     except Exception as drive_err:
         logger.warning("No fue posible subir el consecutivo %s a Drive: %s", consecutivo.consecutivo, drive_err)
 
+    # Paquete .zip (PDF firmado + anexos), si lo hay.
+    if consecutivo.paquete_zip and not consecutivo.paquete_drive_url:
+        try:
+            from applications.comunicaciones.drive_service import subir_zip_a_drive
+            resultado_zip = subir_zip_a_drive(consecutivo.paquete_zip.path, tipo="SALIDA")
+            url_zip = resultado_zip.get("webViewLink") if resultado_zip else ""
+            if url_zip:
+                consecutivo.paquete_drive_url = url_zip[:300]
+                consecutivo.save(update_fields=["paquete_drive_url"])
+        except Exception as drive_err:
+            logger.warning(
+                "No fue posible subir el paquete ZIP de %s a Drive: %s", consecutivo.consecutivo, drive_err,
+            )
+
     return drive_url
 
 
@@ -861,6 +850,7 @@ def consulta_consecutivos(request):
         consecutivos
         .select_related("usuario", "comunicacion")
         .prefetch_related(
+            "adjuntos",
             Prefetch(
                 "observaciones_registro",
                 queryset=ComunicacionObservacion.objects.select_related("usuario"),
@@ -924,6 +914,7 @@ def editar_consecutivo(request, consecutivo_id):
                 "datos": datos,
                 "observaciones_lista": observaciones_lista,
                 "es_autorizador": es_autorizador,
+                "anexos": consecutivo.adjuntos.all(),
                 "elaboro": (
                     consecutivo.funcionario_responsable
                     or (consecutivo.usuario.get_full_name().strip() if consecutivo.usuario else "")
@@ -982,9 +973,22 @@ def editar_consecutivo(request, consecutivo_id):
                 "datos": datos,
                 "observaciones_lista": observaciones_lista,
                 "es_autorizador": es_autorizador,
+                "anexos": consecutivo.adjuntos.all(),
                 "elaboro": consecutivo.funcionario_responsable,
             },
         )
+
+    # Anexos: los marcados se quitan y los nuevos se agregan.
+    eliminar_ids = [i for i in request.POST.getlist("eliminar_anexos") if i.isdigit()]
+    anexos_a_eliminar = list(consecutivo.adjuntos.filter(pk__in=eliminar_ids))
+    anexos_nuevos = request.FILES.getlist("anexos")
+    conservados = sum(
+        a.tamano for a in consecutivo.adjuntos.exclude(pk__in=[a.pk for a in anexos_a_eliminar])
+    )
+    errores_anexos = validar_anexos(anexos_nuevos, ya_cargados=conservados)
+    if errores_anexos:
+        messages.error(request, "Revise los anexos: " + " ".join(errores_anexos))
+        return redirect("home:editar_consecutivo", consecutivo_id=consecutivo.id)
 
     try:
         firma_x = min(1, max(0, float(request.POST.get("firma_x", consecutivo.firma_x or 0.5))))
@@ -1028,6 +1032,14 @@ def editar_consecutivo(request, consecutivo_id):
             "firma_x", "firma_y", "estado_flujo", "correo_destinatario",
             "enviar_correo", "fecha_actualizacion",
         ])
+
+        for anexo in anexos_a_eliminar:
+            # El archivo se borra solo si el cambio se confirma.
+            storage, ruta = anexo.archivo.storage, anexo.archivo.name
+            anexo.delete()
+            if ruta:
+                transaction.on_commit(lambda s=storage, r=ruta: s.delete(r))
+        _guardar_anexos(consecutivo, anexos_nuevos, request.user)
 
         if comentario_ajuste:
             ComunicacionObservacion.objects.create(
@@ -1276,7 +1288,8 @@ def consolidado_radicados(request):
             tipo="ENTRADA",
             radicado__isnull=False
         )
-        .select_related("responsable")
+        .select_related("responsable", "area")
+        .prefetch_related("asignaciones__responsable", "asignaciones__area")
         .order_by("-fecha")
     )
 
@@ -1319,7 +1332,8 @@ def exportar_radicados_excel(request):
             tipo="ENTRADA",
             radicado__isnull=False
         )
-        .select_related("responsable")
+        .select_related("responsable", "area")
+        .prefetch_related("asignaciones__responsable", "asignaciones__area")
         .order_by("-fecha")
     )
 
@@ -1372,8 +1386,7 @@ def exportar_radicados_excel(request):
             c.destinatarios or "",
             c.asunto or "",
             c.referencia or "",
-            c.responsable.nombre
-            if c.responsable else "Sin asignar",
+            c.delegado_a_texto() or "Sin asignar",
             c.get_estado_display(),
             c.get_prioridad_display(),
             "SI" if c.remitido_transaccion else "NO",
@@ -1702,6 +1715,20 @@ def _volver_al_formulario(request, entrada=None):
     return redirect(f"{url}?entrada_id={entrada.id}" if entrada else url)
 
 
+def _guardar_anexos(consecutivo, archivos, usuario):
+    """Guarda los anexos subidos al consecutivo (ya validados)."""
+    for archivo in archivos:
+        nombre = nombre_seguro(archivo.name, "anexo")
+        anexo = AdjuntoConsecutivo(
+            consecutivo=consecutivo,
+            nombre=nombre,
+            tamano=archivo.size,
+            tipo=(archivo.content_type or tipo_mime(nombre))[:100],
+            usuario=usuario,
+        )
+        anexo.archivo.save(nombre, archivo, save=True)
+
+
 _PATRON_CORREO = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 
 
@@ -1765,6 +1792,19 @@ def enviar_consecutivo_por_correo(consecutivo, usuario=None):
             pdf.read(), maintype="application", subtype="pdf",
             filename=f"{consecutivo.consecutivo}.pdf",
         )
+    # Anexos del consecutivo: van sueltos (no en el zip) para que el
+    # destinatario los abra directamente.
+    for anexo in consecutivo.adjuntos.all():
+        if not anexo.archivo:
+            continue
+        principal, _, secundario = (anexo.tipo or tipo_mime(anexo.nombre)).partition("/")
+        with anexo.archivo.open("rb") as contenido:
+            mensaje.add_attachment(
+                contenido.read(),
+                maintype=principal or "application",
+                subtype=secundario or "octet-stream",
+                filename=anexo.nombre,
+            )
 
     try:
         raw = base64.urlsafe_b64encode(mensaje.as_bytes()).decode("utf-8")
@@ -1834,6 +1874,75 @@ def _contexto_formulario_consecutivo(request, entrada=None):
     }
 
 
+def _clave_contacto(nombre):
+    """Clave para no repetir el mismo contacto escrito con otras mayúsculas o espacios."""
+    return " ".join((nombre or "").lower().split())
+
+
+@login_required
+def buscar_contactos(request):
+    """Sugerencias para 'Dirigido a' a partir del historial.
+
+    Fuentes: consecutivos ya emitidos (nombre, cargo, entidad y correo) y
+    remitentes de los radicados de entrada. Gana el registro más reciente.
+    """
+    from email.utils import parseaddr
+
+    termino = " ".join(request.GET.get("q", "").split())
+    if len(termino) < 2:
+        return JsonResponse({"resultados": []})
+
+    limite = 10
+    contactos = {}
+
+    consecutivos = (
+        Consecutivo.objects.filter(
+            Q(dirigido_a__icontains=termino) | Q(correo_destinatario__icontains=termino)
+        )
+        .only("dirigido_a", "correo_destinatario", "observaciones", "caso_aranda", "asunto")
+        .order_by("-fecha_creacion", "-id")[:200]
+    )
+    for consecutivo in consecutivos:
+        clave = _clave_contacto(consecutivo.dirigido_a)
+        if not clave or clave in contactos:
+            continue
+        datos = extraer_datos_consecutivo(consecutivo)
+        contactos[clave] = {
+            "nombre": consecutivo.dirigido_a.strip(),
+            "cargo": datos["cargo_destinatario"],
+            "entidad": datos["entidad_destinatario"],
+            "correo": consecutivo.correo_destinatario or "",
+            "origen": "Consecutivo",
+        }
+        if len(contactos) >= limite:
+            break
+
+    if len(contactos) < limite:
+        remitentes = (
+            Comunicacion.objects.filter(tipo="ENTRADA", remitente__icontains=termino)
+            .order_by("-fecha")
+            .values_list("remitente", flat=True)[:200]
+        )
+        correos_vistos = {c["correo"].lower() for c in contactos.values() if c["correo"]}
+        for remitente in remitentes:
+            nombre, correo = parseaddr(remitente or "")
+            correo = correo if "@" in correo else _correo_de(remitente)
+            nombre = (nombre or "").strip().strip('"') or correo
+            clave = _clave_contacto(nombre)
+            if not clave or clave in contactos or (correo and correo.lower() in correos_vistos):
+                continue
+            contactos[clave] = {
+                "nombre": nombre, "cargo": "", "entidad": "",
+                "correo": correo, "origen": "Radicado",
+            }
+            if correo:
+                correos_vistos.add(correo.lower())
+            if len(contactos) >= limite:
+                break
+
+    return JsonResponse({"resultados": list(contactos.values())})
+
+
 @login_required
 def consecutivo_consultor(request):
     es_consultor = request.user.groups.filter(name="Consultor").exists()
@@ -1872,6 +1981,12 @@ def consecutivo_consultor(request):
             return _volver_al_formulario(request, entrada)
     if enviar_correo and not correo_destinatario:
         messages.error(request, "Para enviar por correo indique el correo del destinatario.")
+        return _volver_al_formulario(request, entrada)
+
+    anexos = request.FILES.getlist("anexos")
+    errores_anexos = validar_anexos(anexos)
+    if errores_anexos:
+        messages.error(request, "Revise los anexos: " + " ".join(errores_anexos))
         return _volver_al_formulario(request, entrada)
 
     # Consultor / Administrador firman en el momento si ya cargaron su firma.
@@ -1954,6 +2069,9 @@ def consecutivo_consultor(request):
                 consecutivo.firmado_por = request.user
                 consecutivo.fecha_firma = timezone.now()
             consecutivo.save()
+
+            # Antes del PDF: el paquete .zip se arma al firmar.
+            _guardar_anexos(consecutivo, anexos, request.user)
 
             if entrada:
                 entrada.consecutivo = numero
@@ -2049,44 +2167,8 @@ def consecutivo_consultor(request):
 # ==========================================================
 
 def _entradas_visibles(user):
-    """Mismas reglas de visibilidad por rol que la vista `entrada`."""
-    comunicaciones = (
-        comunicaciones_cuenta_actual()
-        .filter(tipo="ENTRADA")
-        .select_related("responsable", "usuario")
-        .order_by("-fecha")
-    )
-
-    if user.is_superuser or user.groups.filter(name="Administrador").exists():
-        return comunicaciones
-
-    if user.groups.filter(name="Transaccion").exists():
-        return comunicaciones.filter(remitido_transaccion=True)
-
-    if user.groups.filter(name="Operador").exists():
-        delegacion = Q(
-            responsable__usuario=user,
-            responsable__activo=True,
-        ) | Q(
-            asignaciones__responsable__usuario=user,
-            asignaciones__responsable__activo=True,
-            asignaciones__activa=True,
-        )
-        if user.email:
-            delegacion |= Q(
-                responsable__correo__iexact=user.email,
-                responsable__activo=True,
-            ) | Q(
-                asignaciones__responsable__correo__iexact=user.email,
-                asignaciones__responsable__activo=True,
-                asignaciones__activa=True,
-            )
-        return comunicaciones.filter(estado="DELEGADO").filter(delegacion).distinct()
-
-    if user.groups.filter(name="Consultor").exists():
-        return comunicaciones
-
-    return comunicaciones.none()
+    """Visibilidad de entradas por rol (ver home/services.entradas_visibles)."""
+    return entradas_visibles(user)
 
 
 @login_required
@@ -2132,6 +2214,7 @@ def bandeja_respuesta(request):
         contexto["respuestas"] = list(
             seleccionada.consecutivos_relacionados
             .select_related("usuario", "firmado_por")
+            .prefetch_related("adjuntos")
             .order_by("-id")
         )
         # Si hay una respuesta sin firmar, el formulario nuevo se pliega para
@@ -2139,23 +2222,23 @@ def bandeja_respuesta(request):
         contexto["respuesta_en_curso"] = any(
             r.estado_flujo != "AUTORIZADO" for r in contexto["respuestas"]
         )
-        contexto["asignaciones_activas"] = (
-            seleccionada.asignaciones.filter(activa=True)
-            .select_related("responsable")
-        )
+        contexto["delegados_personas"], contexto["delegados_areas"] = seleccionada.delegados()
 
     contexto["volver_url"] = request.get_full_path()
     contexto["firma_novedades"] = _firma_novedades(request.user)
     contexto["puede_delegar"] = _puede_delegar(request.user)
     if contexto["puede_delegar"]:
         visibles = _entradas_visibles(request.user)
-        contexto["sin_asignar"] = visibles.filter(responsable__isnull=True)[:200]
+        contexto["sin_asignar"] = sin_delegar(visibles)[:200]
         contexto["asignadas"] = (
-            visibles.filter(responsable__isnull=False)
-            .select_related("responsable")[:300]
+            visibles.filter(Q(responsable__isnull=False) | Q(area__isnull=False))
+            .prefetch_related("asignaciones__responsable", "asignaciones__area")[:300]
         )
         contexto["responsables"] = (
-            Responsable.objects.filter(activo=True).order_by("nombre")
+            Responsable.objects.filter(activo=True).prefetch_related("areas").order_by("nombre")
+        )
+        contexto["areas"] = (
+            Area.objects.filter(activa=True).prefetch_related("miembros").order_by("nombre")
         )
 
     return render(request, "home/bandeja_respuesta.html", contexto)
@@ -2176,6 +2259,71 @@ def _notificar_delegacion(comunicacion, responsable):
         return False
 
 
+def _texto_destinos(personas, areas):
+    return ", ".join([p.nombre for p in personas] + [f"Área {a.nombre}" for a in areas])
+
+
+def _separar(destinos):
+    """Divide una lista mixta en (personas, areas)."""
+    return (
+        [d for d in destinos if isinstance(d, Responsable)],
+        [d for d in destinos if isinstance(d, Area)],
+    )
+
+
+def _aplicar_delegacion(comunicacion, personas, areas, usuario, observacion, reemplazar):
+    """Deja la comunicación a cargo de las personas y/o áreas indicadas.
+
+    reemplazar=True: quita a los actuales; el principal pasa a ser la primera
+    persona y la primera área elegidas. reemplazar=False: agrega a los
+    elegidos que aún no estaban. Devuelve la lista de destinos nuevos.
+    """
+    if reemplazar:
+        comunicacion.asignaciones.filter(activa=True).update(activa=False)
+        comunicacion.responsable = personas[0] if personas else None
+        comunicacion.area = areas[0] if areas else None
+    else:
+        actuales_p, actuales_a = comunicacion.delegados()
+        ya_p = {p.id for p in actuales_p}
+        ya_a = {a.id for a in actuales_a}
+        personas = [p for p in personas if p.id not in ya_p]
+        areas = [a for a in areas if a.id not in ya_a]
+        if not personas and not areas:
+            return []
+        if not comunicacion.responsable_id and personas:
+            comunicacion.responsable = personas[0]
+        if not comunicacion.area_id and areas:
+            comunicacion.area = areas[0]
+
+    comunicacion.estado = "DELEGADO"
+    comunicacion.save(update_fields=["responsable", "area", "estado", "fecha_actualizacion"])
+    for persona in personas:
+        Asignacion.objects.create(
+            comunicacion=comunicacion, responsable=persona,
+            usuario_asignador=usuario, observaciones=observacion,
+        )
+    for area in areas:
+        Asignacion.objects.create(
+            comunicacion=comunicacion, area=area,
+            usuario_asignador=usuario, observaciones=observacion,
+        )
+    return personas + areas
+
+
+def _notificar_destinos(comunicacion, destinos):
+    """Correo de delegación a cada persona y a cada miembro activo de las áreas.
+
+    Cada correo se envía una sola vez por comunicación (lo controla
+    _enviar_delegacion_gmail). Devuelve cuántos se enviaron.
+    """
+    personas, areas = _separar(destinos)
+    destinatarios = {p.id: p for p in personas}
+    for area in areas:
+        for miembro in area.miembros_activos():
+            destinatarios.setdefault(miembro.id, miembro)
+    return sum(bool(_notificar_delegacion(comunicacion, r)) for r in destinatarios.values())
+
+
 @login_required
 @require_POST
 def delegar_bandeja(request):
@@ -2192,63 +2340,69 @@ def delegar_bandeja(request):
         messages.error(request, "No tiene permisos para delegar comunicaciones.")
         return redirect(siguiente)
 
-    responsable = Responsable.objects.filter(
-        pk=request.POST.get("responsable_id") or None, activo=True
-    ).first()
-    if not responsable:
-        messages.error(request, "Seleccione un responsable activo.")
+    # Destinos: una o varias personas y/o una o varias áreas.
+    ids_personas = [
+        i for i in request.POST.getlist("responsable_ids") + request.POST.getlist("responsable_id")
+        if str(i).isdigit()
+    ]
+    ids_areas = [i for i in request.POST.getlist("area_ids") if str(i).isdigit()]
+    personas = list(Responsable.objects.filter(pk__in=ids_personas, activo=True).order_by("nombre"))
+    areas = list(
+        Area.objects.filter(pk__in=ids_areas, activa=True)
+        .prefetch_related("miembros").order_by("nombre")
+    )
+    if not personas and not areas:
+        messages.error(request, "Seleccione al menos una persona o un área.")
         return redirect(siguiente)
 
     modo = request.POST.get("modo")
     observacion = request.POST.get("observacion", "").strip()
-    visibles = _entradas_visibles(request.user)
-    notificar = []
+    # Lo que está en cuarentena no se puede delegar hasta que se libere.
+    visibles = sin_bloqueo_de_seguridad(_entradas_visibles(request.user))
 
     if modo == "asignar":
         ids = [i for i in request.POST.getlist("comunicacion_ids") if i.isdigit()]
+        avisos_pendientes = []
         with transaction.atomic():
-            # Solo las que siguen sin responsable (evita pisar a otro usuario
+            # Solo las que siguen sin delegar (evita pisar a otro usuario
             # que haya asignado mientras tanto).
             comunicaciones = list(
-                visibles.filter(pk__in=ids, responsable__isnull=True)
-                .select_for_update()
+                sin_delegar(visibles.filter(pk__in=ids))
+                # Solo la fila de la comunicación: PostgreSQL no permite
+                # bloquear el lado nulo de un LEFT JOIN (select_related).
+                .select_for_update(of=("self",))
             )
             for comunicacion in comunicaciones:
-                comunicacion.responsable = responsable
-                comunicacion.estado = "DELEGADO"
-                comunicacion.save(update_fields=["responsable", "estado", "fecha_actualizacion"])
-                Asignacion.objects.create(
-                    comunicacion=comunicacion,
-                    responsable=responsable,
-                    usuario_asignador=request.user,
-                    observaciones=observacion,
+                nuevos = _aplicar_delegacion(
+                    comunicacion, personas, areas, request.user, observacion, reemplazar=True,
                 )
                 Historial.objects.create(
                     comunicacion=comunicacion,
                     usuario=request.user,
                     accion="Delegacion manual",
                     descripcion=(
-                        f"Asignado a {responsable.nombre}"
+                        f"Asignado a {_texto_destinos(personas, areas)}"
                         + (f". Observación: {observacion}" if observacion else "")
                     ),
                 )
-                notificar.append(comunicacion)
+                avisos_pendientes.append((comunicacion, nuevos))
 
-        if not notificar:
+        if not avisos_pendientes:
             messages.warning(request, "No se asignó ninguna comunicación (ya tenían responsable o no se seleccionaron).")
             return redirect(siguiente)
 
-        enviados = sum(_notificar_delegacion(c, responsable) for c in notificar)
+        enviados = sum(_notificar_destinos(c, nuevos) for c, nuevos in avisos_pendientes)
         messages.success(
             request,
-            f"{len(notificar)} comunicación(es) asignada(s) a {responsable.nombre}. "
+            f"{len(avisos_pendientes)} comunicación(es) asignada(s) a {_texto_destinos(personas, areas)}. "
             f"Correos de delegación enviados: {enviados}.",
         )
         return redirect(siguiente)
 
     if modo == "reasignar":
         comunicacion_id = request.POST.get("comunicacion_id", "")
-        mantener = request.POST.get("mantener_actual") == "1"
+        # "Agregar" conserva a los actuales; "reemplazar" los quita.
+        agregar = request.POST.get("mantener_actual") == "1"
         if not observacion:
             messages.error(request, "Indique el motivo de la reasignación.")
             return redirect(siguiente)
@@ -2256,40 +2410,33 @@ def delegar_bandeja(request):
         with transaction.atomic():
             comunicacion = (
                 visibles.filter(pk=comunicacion_id if comunicacion_id.isdigit() else None)
-                .select_related("responsable")
-                .select_for_update()
+                .select_related("responsable", "area")
+                .select_for_update(of=("self",))
                 .first()
             )
             if not comunicacion:
-                messages.error(request, "La comunicación no existe o no tiene acceso a ella.")
+                messages.error(
+                    request,
+                    "La comunicación no existe, no tiene acceso a ella o está bloqueada por seguridad.",
+                )
                 return redirect(siguiente)
 
-            anterior = comunicacion.responsable
-            ya_activa = comunicacion.asignaciones.filter(
-                responsable=responsable, activa=True
-            ).exists()
-            if (anterior and anterior.pk == responsable.pk) or (mantener and ya_activa):
-                messages.warning(request, f"{responsable.nombre} ya es responsable de esta comunicación.")
-                return redirect(siguiente)
-
-            if mantener:
-                # Se agrega como responsable adicional; el principal no cambia.
-                descripcion = f"Se agregó a {responsable.nombre} (se mantiene {anterior.nombre if anterior else 'sin responsable'})"
-            else:
-                comunicacion.asignaciones.filter(activa=True).update(activa=False)
-                comunicacion.responsable = responsable
-                descripcion = f"De {anterior.nombre if anterior else 'sin responsable'} a {responsable.nombre}"
-
-            if not comunicacion.responsable_id:
-                comunicacion.responsable = responsable
-            comunicacion.estado = "DELEGADO"
-            comunicacion.save(update_fields=["responsable", "estado", "fecha_actualizacion"])
-            Asignacion.objects.create(
-                comunicacion=comunicacion,
-                responsable=responsable,
-                usuario_asignador=request.user,
-                observaciones=observacion,
+            antes = comunicacion.delegado_a_texto() or "sin responsable"
+            nuevos = _aplicar_delegacion(
+                comunicacion, personas, areas, request.user, observacion, reemplazar=not agregar,
             )
+            if agregar and not nuevos:
+                messages.warning(request, "Las personas o áreas elegidas ya están a cargo de esta comunicación.")
+                return redirect(siguiente)
+
+            comunicacion = Comunicacion.objects.prefetch_related(
+                "asignaciones__responsable", "asignaciones__area"
+            ).select_related("responsable", "area").get(pk=comunicacion.pk)
+            despues = comunicacion.delegado_a_texto()
+            if agregar:
+                descripcion = f"Se agregó a {_texto_destinos(*_separar(nuevos))} (se mantiene {antes})"
+            else:
+                descripcion = f"De {antes} a {despues}"
             Historial.objects.create(
                 comunicacion=comunicacion,
                 usuario=request.user,
@@ -2297,11 +2444,11 @@ def delegar_bandeja(request):
                 descripcion=f"{descripcion}. Motivo: {observacion}",
             )
 
-        enviado = _notificar_delegacion(comunicacion, responsable)
+        enviados = _notificar_destinos(comunicacion, nuevos)
         messages.success(
             request,
-            f"{comunicacion.radicado or 'La comunicación'} quedó a cargo de {responsable.nombre}."
-            + ("" if enviado else " (No se envió correo: ya se le había notificado o falló Gmail.)"),
+            f"{comunicacion.radicado or 'La comunicación'} quedó a cargo de {despues}."
+            + ("" if enviados else " (No se envió correo: ya se le había notificado o falló Gmail.)"),
         )
         return redirect(siguiente)
 
@@ -2330,4 +2477,422 @@ def ver_adjunto(request, adjunto_id):
     adjunto = get_object_or_404(Adjunto.objects.select_related("comunicacion"), pk=adjunto_id)
     if not adjunto.archivo or not _entradas_visibles(request.user).filter(pk=adjunto.comunicacion_id).exists():
         raise Http404("Adjunto no disponible")
+    if adjunto.comunicacion.bloqueada_por_seguridad:
+        # Ni siquiera el Administrador lo abre desde el sistema.
+        raise PermissionDenied("Adjunto bloqueado por seguridad.")
     return FileResponse(adjunto.archivo.open("rb"), filename=adjunto.nombre)
+
+
+@login_required
+def descargar_paquete_radicado(request, comunicacion_id):
+    """Zip del radicado + adjuntos, solo para quien puede ver la entrada."""
+    comunicacion = get_object_or_404(_entradas_visibles(request.user), pk=comunicacion_id)
+    if comunicacion.bloqueada_por_seguridad:
+        raise PermissionDenied("Paquete bloqueado por seguridad.")
+    if not comunicacion.paquete_zip:
+        raise Http404("Este radicado no tiene paquete ZIP.")
+    return FileResponse(
+        comunicacion.paquete_zip.open("rb"),
+        as_attachment=True,
+        filename=f"{comunicacion.radicado}.zip",
+        content_type="application/zip",
+    )
+
+
+def _consecutivo_visible(user, consecutivo_id):
+    """Mismos permisos que el PDF firmado: autorizadores o quien lo elaboró."""
+    filtro = {"pk": consecutivo_id}
+    if not es_usuario_autorizador(user):
+        filtro["usuario"] = user
+    return get_object_or_404(Consecutivo, **filtro)
+
+
+@login_required
+def descargar_paquete_consecutivo(request, consecutivo_id):
+    consecutivo = _consecutivo_visible(request.user, consecutivo_id)
+    if not consecutivo.paquete_zip:
+        raise Http404("Este consecutivo no tiene paquete ZIP.")
+    return FileResponse(
+        consecutivo.paquete_zip.open("rb"),
+        as_attachment=True,
+        filename=f"{consecutivo.consecutivo}.zip",
+        content_type="application/zip",
+    )
+
+
+@login_required
+def ver_anexo_consecutivo(request, anexo_id):
+    anexo = get_object_or_404(AdjuntoConsecutivo, pk=anexo_id)
+    _consecutivo_visible(request.user, anexo.consecutivo_id)
+    if not anexo.archivo:
+        raise Http404("Anexo no disponible")
+    return FileResponse(anexo.archivo.open("rb"), filename=anexo.nombre)
+
+
+@login_required
+def avisos_estado(request):
+    """Pendientes del usuario para la campana y las notificaciones de escritorio."""
+    lista, eventos = avisos.pendientes_de(request.user)
+    return JsonResponse({
+        "total": sum(a["cantidad"] for a in lista),
+        "avisos": lista,
+        "eventos": eventos,
+    })
+
+
+# ==========================================================
+# SEGURIDAD: CUARENTENA Y REVISIÓN DE CORREOS SOSPECHOSOS
+# ==========================================================
+
+FILTROS_SEGURIDAD = {
+    "cuarentena": ("En cuarentena", Q(seguridad_estado="CUARENTENA")),
+    "sospechosos": ("Sospechosos por revisar", Q(seguridad_nivel="SOSPECHOSO", seguridad_estado="")),
+    "revisados": ("Revisados", Q(seguridad_estado__in=["LIBERADO", "AMENAZA"])),
+    "todos": ("Todos los analizados", ~Q(seguridad_nivel="")),
+}
+
+
+@grupo_requerido("Administrador")
+def seguridad_panel(request):
+    from applications.comunicaciones.seguridad import autenticacion_de, senales_visibles
+
+    base = comunicaciones_cuenta_actual().filter(tipo="ENTRADA")
+    filtro = request.GET.get("filtro", "cuarentena")
+    if filtro not in FILTROS_SEGURIDAD:
+        filtro = "cuarentena"
+
+    pestanas = [
+        {"clave": clave, "titulo": titulo, "cantidad": base.filter(condicion).count()}
+        for clave, (titulo, condicion) in FILTROS_SEGURIDAD.items()
+    ]
+    comunicaciones = (
+        base.filter(FILTROS_SEGURIDAD[filtro][1])
+        .select_related("seguridad_revisado_por")
+        .order_by("-fecha")[:300]
+    )
+
+    seleccionada = None
+    seleccionada_id = request.GET.get("id", "")
+    if seleccionada_id.isdigit():
+        seleccionada = (
+            base.exclude(seguridad_nivel="").filter(pk=seleccionada_id)
+            .select_related("seguridad_revisado_por", "responsable", "area")
+            .prefetch_related("adjuntos")
+            .first()
+        )
+
+    contexto = {
+        "filtro": filtro,
+        "pestanas": pestanas,
+        "comunicaciones": comunicaciones,
+        "seleccionada": seleccionada,
+    }
+    if seleccionada:
+        contexto["senales"] = senales_visibles(seleccionada)
+        contexto["autenticacion"] = autenticacion_de(seleccionada)
+        contexto["historial_seguridad"] = seleccionada.historial_set.filter(
+            accion__in=[
+                "Analisis de seguridad", "Puesto en cuarentena",
+                "Liberado por seguridad", "Amenaza confirmada",
+            ]
+        ).select_related("usuario")
+    return render(request, "home/seguridad.html", contexto)
+
+
+@require_POST
+@grupo_requerido("Administrador")
+def seguridad_decidir(request, comunicacion_id):
+    """Liberar (no es amenaza) o confirmar la amenaza de un correo analizado."""
+    from applications.comunicaciones.seguridad import revision_registrada
+
+    accion = request.POST.get("accion")
+    observacion = request.POST.get("observacion", "").strip()
+    volver = f"{reverse('home:seguridad')}?filtro={request.POST.get('filtro', 'cuarentena')}&id={comunicacion_id}"
+
+    if accion not in ("liberar", "amenaza"):
+        messages.error(request, "Acción no válida.")
+        return redirect(volver)
+    if not observacion:
+        messages.error(request, "Escriba una observación que justifique la decisión.")
+        return redirect(volver)
+
+    with transaction.atomic():
+        comunicacion = get_object_or_404(
+            comunicaciones_cuenta_actual()
+            .filter(tipo="ENTRADA").exclude(seguridad_nivel="")
+            .select_for_update(of=("self",)),
+            pk=comunicacion_id,
+        )
+        if comunicacion.seguridad_estado == "AMENAZA" and accion == "amenaza":
+            messages.info(request, "Esta comunicación ya estaba marcada como amenaza.")
+            return redirect(volver)
+        estaba_bloqueada = comunicacion.bloqueada_por_seguridad
+        quien = request.user.get_full_name().strip() or request.user.username
+
+        if accion == "amenaza":
+            revision_registrada(comunicacion, request.user, "AMENAZA", observacion)
+            quitada = ""
+            if comunicacion.tiene_delegacion:
+                # Se retira de las bandejas de quienes la tenían asignada.
+                quitada = comunicacion.delegado_a_texto()
+                comunicacion.asignaciones.filter(activa=True).update(activa=False)
+                comunicacion.responsable = None
+                comunicacion.area = None
+                comunicacion.estado = "RADICADO"
+                comunicacion.save(update_fields=["responsable", "area", "estado", "fecha_actualizacion"])
+            Historial.objects.create(
+                comunicacion=comunicacion, usuario=request.user,
+                accion="Amenaza confirmada",
+                descripcion=f"{quien} confirmó que es una amenaza. Observación: {observacion}"
+                            + (f". Se retiró la delegación a {quitada}." if quitada else ""),
+            )
+        else:
+            revision_registrada(comunicacion, request.user, "LIBERADO", observacion)
+            Historial.objects.create(
+                comunicacion=comunicacion, usuario=request.user,
+                accion="Liberado por seguridad",
+                descripcion=f"{quien} revisó el correo y lo liberó. Observación: {observacion}",
+            )
+
+    if accion == "amenaza":
+        messages.success(
+            request,
+            f"{comunicacion.radicado or 'El correo'} quedó marcado como amenaza: sigue bloqueado y "
+            "registrado como evidencia.",
+        )
+        return redirect(volver)
+
+    if estaba_bloqueada:
+        # Continúa el flujo normal que se detuvo: paquete .zip con los
+        # adjuntos, subida a Drive y delegación automática según las reglas.
+        from applications.comunicaciones.services import _radicar_si_aplica
+
+        try:
+            _radicar_si_aplica(comunicacion)
+        except Exception as error:
+            logger.exception("Error al continuar el flujo del correo liberado %s", comunicacion.pk)
+            messages.warning(
+                request,
+                f"{comunicacion.radicado} quedó liberado, pero no se pudo completar el paquete o la "
+                f"delegación ({error}). Puede asignarlo desde la Bandeja.",
+            )
+            return redirect(volver)
+        comunicacion.refresh_from_db()
+        messages.success(
+            request,
+            f"{comunicacion.radicado} quedó liberado"
+            + (f" y delegado a {comunicacion.delegado_a_texto()}." if comunicacion.tiene_delegacion
+               else ". Ninguna regla lo delegó: asígnelo desde la Bandeja."),
+        )
+    else:
+        messages.success(request, f"{comunicacion.radicado or 'El correo'} quedó marcado como revisado.")
+    return redirect(volver)
+
+
+# ==========================================================
+# SEGURIDAD: CONFIGURACIÓN (FASE 2)
+# ==========================================================
+
+@grupo_requerido("Administrador")
+def seguridad_configuracion(request):
+    from applications.comunicaciones.forms import ConfiguracionSeguridadForm
+    from applications.comunicaciones.models import ConfiguracionSeguridad
+    from applications.comunicaciones.seguridad import config_de_settings
+
+    actual = ConfiguracionSeguridad.objects.filter(pk=1).first()
+    if actual is None:
+        # Primera vez: se parte de los valores de settings.
+        inicial = config_de_settings()
+        actual = ConfiguracionSeguridad(
+            pk=1,
+            dominios_confianza="\n".join(inicial.dominios_confianza),
+            umbral_sospechoso=inicial.umbral_sospechoso,
+            umbral_peligroso=inicial.umbral_peligroso,
+        )
+
+    form = ConfiguracionSeguridadForm(request.POST or None, instance=actual)
+    if request.method == "POST" and form.is_valid():
+        configuracion = form.save(commit=False)
+        configuracion.pk = 1
+        configuracion.actualizado_por = request.user
+        configuracion.save()
+        logger.info("Configuración de seguridad actualizada por %s", request.user.username)
+        messages.success(
+            request,
+            "Configuración de seguridad guardada. Aplica a los correos que lleguen desde ahora.",
+        )
+        return redirect("home:seguridad_configuracion")
+
+    return render(request, "home/seguridad_configuracion.html", {
+        "form": form,
+        "configuracion": None if actual._state.adding else actual,
+    })
+
+
+# ==========================================================
+# SEGURIDAD: REPORTE (FASE 3)
+# ==========================================================
+
+def _rango_reporte(request):
+    """(desde, hasta) del reporte: por defecto, los últimos 30 días."""
+    hoy = timezone.localdate()
+
+    def fecha(nombre, defecto):
+        try:
+            return datetime.strptime(request.GET.get(nombre, ""), "%Y-%m-%d").date()
+        except ValueError:
+            return defecto
+
+    desde = fecha("desde", hoy - timedelta(days=29))
+    hasta = fecha("hasta", hoy)
+    if desde > hasta:
+        desde, hasta = hasta, desde
+    return desde, hasta
+
+
+def _datos_reporte_seguridad(desde, hasta):
+    from collections import Counter
+
+    from applications.comunicaciones.seguridad import dominio_de, nombre_senal
+
+    analizados = (
+        comunicaciones_cuenta_actual()
+        .filter(tipo="ENTRADA", fecha__date__gte=desde, fecha__date__lte=hasta)
+        .exclude(seguridad_nivel="")
+        .select_related("seguridad_revisado_por")
+        .order_by("-fecha")
+    )
+    correos = list(analizados)
+
+    niveles = Counter(c.seguridad_nivel for c in correos)
+    estados = Counter(c.seguridad_estado for c in correos)
+    senales = Counter()
+    dominios = Counter()
+    por_mes = {}
+    horas_revision = []
+    for c in correos:
+        for s in c.seguridad_senales or []:
+            if s.get("peso", 0) > 0:
+                senales[s.get("codigo", "")] += 1
+        if c.seguridad_nivel in ("SOSPECHOSO", "PELIGROSO"):
+            dominios[dominio_de(_correo_de(c.remitente)) or "(desconocido)"] += 1
+        mes = timezone.localtime(c.fecha).strftime("%Y-%m")
+        fila = por_mes.setdefault(mes, {"mes": mes, "SEGURO": 0, "SOSPECHOSO": 0, "PELIGROSO": 0, "total": 0})
+        fila[c.seguridad_nivel] = fila.get(c.seguridad_nivel, 0) + 1
+        fila["total"] += 1
+        if c.seguridad_fecha_revision and c.seguridad_estado in ("LIBERADO", "AMENAZA"):
+            horas_revision.append((c.seguridad_fecha_revision - c.fecha).total_seconds() / 3600)
+
+    total = len(correos)
+    return {
+        "desde": desde,
+        "hasta": hasta,
+        "correos": correos,
+        "total": total,
+        "niveles": [
+            {"clave": clave, "titulo": titulo, "cantidad": niveles.get(clave, 0),
+             "porcentaje": round(100 * niveles.get(clave, 0) / total, 1) if total else 0}
+            for clave, titulo in (("SEGURO", "Seguros"), ("SOSPECHOSO", "Sospechosos"), ("PELIGROSO", "Peligrosos"))
+        ],
+        "en_cuarentena": estados.get("CUARENTENA", 0),
+        "sospechosos_sin_revisar": sum(
+            1 for c in correos if c.seguridad_nivel == "SOSPECHOSO" and not c.seguridad_estado
+        ),
+        "liberados": estados.get("LIBERADO", 0),
+        "amenazas": estados.get("AMENAZA", 0),
+        "horas_promedio_revision": (
+            round(sum(horas_revision) / len(horas_revision), 1) if horas_revision else None
+        ),
+        "senales": [
+            {"codigo": codigo, "nombre": nombre_senal(codigo), "cantidad": cantidad}
+            for codigo, cantidad in senales.most_common(10)
+        ],
+        "dominios": [{"dominio": d, "cantidad": n} for d, n in dominios.most_common(10)],
+        "por_mes": sorted(por_mes.values(), key=lambda fila: fila["mes"]),
+        "amenazas_lista": [c for c in correos if c.seguridad_estado == "AMENAZA"],
+    }
+
+
+@grupo_requerido("Administrador")
+def seguridad_reporte(request):
+    desde, hasta = _rango_reporte(request)
+    datos = _datos_reporte_seguridad(desde, hasta)
+    if request.GET.get("formato") == "excel":
+        return _excel_reporte_seguridad(datos)
+    return render(request, "home/seguridad_reporte.html", datos)
+
+
+def _excel_reporte_seguridad(datos):
+    from applications.comunicaciones.seguridad import nombre_senal
+
+    wb = Workbook()
+    negrita = Font(bold=True)
+    relleno = PatternFill("solid", fgColor="DDE7F5")
+
+    def encabezado(ws, columnas):
+        ws.append(columnas)
+        for celda in ws[ws.max_row]:
+            celda.font = negrita
+            celda.fill = relleno
+
+    resumen = wb.active
+    resumen.title = "Resumen"
+    resumen.append([f"Reporte de seguridad del correo: {datos['desde']:%d/%m/%Y} a {datos['hasta']:%d/%m/%Y}"])
+    resumen["A1"].font = Font(bold=True, size=13)
+    resumen.append([])
+    encabezado(resumen, ["Indicador", "Valor"])
+    resumen.append(["Correos analizados", datos["total"]])
+    for nivel in datos["niveles"]:
+        resumen.append([nivel["titulo"], nivel["cantidad"]])
+    resumen.append(["En cuarentena (pendientes)", datos["en_cuarentena"]])
+    resumen.append(["Sospechosos sin revisar", datos["sospechosos_sin_revisar"]])
+    resumen.append(["Liberados", datos["liberados"]])
+    resumen.append(["Amenazas confirmadas", datos["amenazas"]])
+    resumen.append(["Horas promedio hasta la decisión",
+                    datos["horas_promedio_revision"] if datos["horas_promedio_revision"] is not None else "—"])
+    resumen.append([])
+    encabezado(resumen, ["Señal más frecuente", "Correos"])
+    for s in datos["senales"]:
+        resumen.append([s["nombre"], s["cantidad"]])
+    resumen.append([])
+    encabezado(resumen, ["Dominio con más correos riesgosos", "Correos"])
+    for d in datos["dominios"]:
+        resumen.append([d["dominio"], d["cantidad"]])
+    resumen.append([])
+    encabezado(resumen, ["Mes", "Seguros", "Sospechosos", "Peligrosos", "Total"])
+    for fila in datos["por_mes"]:
+        resumen.append([fila["mes"], fila["SEGURO"], fila["SOSPECHOSO"], fila["PELIGROSO"], fila["total"]])
+    resumen.column_dimensions["A"].width = 48
+    resumen.column_dimensions["B"].width = 14
+
+    detalle = wb.create_sheet("Correos")
+    encabezado(detalle, ["Radicado", "Fecha", "Remitente", "Asunto", "Nivel", "Puntaje",
+                         "Revisión", "Revisó", "Fecha revisión", "Observación", "Señales"])
+    for c in datos["correos"]:
+        revisor = c.seguridad_revisado_por
+        detalle.append([
+            c.radicado or "",
+            timezone.localtime(c.fecha).strftime("%d/%m/%Y %H:%M"),
+            c.remitente,
+            c.asunto,
+            c.get_seguridad_nivel_display(),
+            c.seguridad_puntaje,
+            c.get_seguridad_estado_display() if c.seguridad_estado else "",
+            (revisor.get_full_name().strip() or revisor.username) if revisor else "",
+            timezone.localtime(c.seguridad_fecha_revision).strftime("%d/%m/%Y %H:%M")
+            if c.seguridad_fecha_revision else "",
+            c.seguridad_observacion,
+            "; ".join(nombre_senal(s.get("codigo")) for s in (c.seguridad_senales or []) if s.get("peso", 0) > 0),
+        ])
+    for indice, ancho in enumerate((18, 17, 36, 50, 12, 9, 18, 22, 17, 40, 60), start=1):
+        detalle.column_dimensions[get_column_letter(indice)].width = ancho
+    detalle.freeze_panes = "A2"
+
+    respuesta = HttpResponse(
+        content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    )
+    respuesta["Content-Disposition"] = (
+        f'attachment; filename="reporte_seguridad_{datos["desde"]:%Y%m%d}_{datos["hasta"]:%Y%m%d}.xlsx"'
+    )
+    wb.save(respuesta)
+    return respuesta

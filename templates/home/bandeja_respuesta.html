@@ -76,17 +76,32 @@
                                         {% if alerta.dias_restantes < 0 %}Vencida{% else %}Vence hoy{% endif %}
                                     </span>
                                 {% elif alerta.color_semaforo == "AMARILLO" %}
-                                    <span class="chip chip-amarillo">{{ alerta.dias_restantes }} día{{ alerta.dias_restantes|pluralize }}</span>
+                                    <span class="chip chip-amarillo">{{ alerta.dias_restantes }} día{{ alerta.dias_restantes|pluralize }}{% if alerta.regla.tipo_dias == "HABILES" %} hábil{{ alerta.dias_restantes|pluralize:"es" }}{% endif %}</span>
                                 {% elif alerta.color_semaforo == "VERDE" %}
-                                    <span class="chip chip-gris">{{ alerta.dias_restantes }} día{{ alerta.dias_restantes|pluralize }}</span>
+                                    <span class="chip chip-gris">{{ alerta.dias_restantes }} día{{ alerta.dias_restantes|pluralize }}{% if alerta.regla.tipo_dias == "HABILES" %} hábil{{ alerta.dias_restantes|pluralize:"es" }}{% endif %}</span>
                                 {% endif %}
                             {% endif %}
                         {% endwith %}
 
-                        {% if not correo.responsable_id %}
+                        {% if correo.bloqueada_por_seguridad %}
+                            <span class="chip chip-rojo" title="Bloqueado hasta que un Administrador lo revise">
+                                <i class="bi bi-shield-fill-x"></i> En revisión de seguridad
+                            </span>
+                        {% elif correo.requiere_revision_seguridad %}
+                            <span class="chip chip-amarillo" title="El análisis de seguridad lo marcó como sospechoso">
+                                <i class="bi bi-shield-fill-exclamation"></i> Sospechoso
+                            </span>
+                        {% endif %}
+
+                        {% if not correo.responsable_id and not correo.area_id and not correo.bloqueada_por_seguridad %}
                             <span class="chip chip-rojo-suave">
                                 <i class="bi bi-person-x"></i> Sin asignar
                             </span>
+                            {% if correo.filtro_aplicado %}
+                                <span class="chip chip-gris" title="Un filtro de delegación impidió asignarlo automáticamente">
+                                    <i class="bi bi-funnel"></i> Filtro: {{ correo.filtro_aplicado }}
+                                </span>
+                            {% endif %}
                         {% endif %}
 
                         {% if correo.tiene_adjuntos %}
@@ -133,6 +148,12 @@
                             <i class="bi bi-file-earmark-pdf"></i> Ver radicado PDF
                         </a>
                         {% endif %}
+                        {% if seleccionada.paquete_zip and not seleccionada.bloqueada_por_seguridad %}
+                        <a href="{% url 'home:descargar_paquete_radicado' seleccionada.id %}"
+                           class="btn btn-sm btn-outline-secondary" title="Radicado con sus adjuntos (.zip)">
+                            <i class="bi bi-file-earmark-zip"></i> Radicado + adjuntos
+                        </a>
+                        {% endif %}
                         <a href="{% url 'home:consecutivo_consultor' %}?entrada_id={{ seleccionada.id }}"
                            class="btn btn-sm btn-outline-secondary" title="Abrir en pantalla completa">
                             <i class="bi bi-box-arrow-up-right"></i>
@@ -140,24 +161,46 @@
                     </div>
                 </div>
 
+                {% if seleccionada.bloqueada_por_seguridad %}
+                <div class="border border-danger bg-danger-subtle rounded px-3 py-2 mt-3 small">
+                    <i class="bi bi-shield-fill-x"></i>
+                    <strong>En revisión de seguridad.</strong>
+                    El análisis marcó este correo como peligroso ({{ seleccionada.seguridad_puntaje }}/100):
+                    no se puede delegar ni abrir sus adjuntos hasta que un Administrador lo libere.
+                    {% if es_administrador %}<a href="{% url 'home:seguridad' %}?filtro=todos&id={{ seleccionada.id }}">Revisar en Seguridad</a>{% endif %}
+                </div>
+                {% elif seleccionada.requiere_revision_seguridad %}
+                <div class="border border-warning bg-warning-subtle rounded px-3 py-2 mt-3 small">
+                    <i class="bi bi-shield-fill-exclamation"></i>
+                    <strong>Correo sospechoso.</strong>
+                    No abra enlaces ni adjuntos ni entregue datos sin confirmar con el remitente por otro medio.
+                    {% if es_administrador %}<a href="{% url 'home:seguridad' %}?filtro=todos&id={{ seleccionada.id }}">Ver detalle en Seguridad</a>{% endif %}
+                </div>
+                {% endif %}
+
                 <table class="table table-sm table-borderless mt-3 mb-2 respondiendo-tabla">
                     <tr><th>De</th><td>{{ seleccionada.remitente }}</td></tr>
                     <tr><th>Fecha</th><td>{{ seleccionada.fecha|date:"d/m/Y H:i" }}</td></tr>
                     <tr><th>Delegado a</th><td>
-                        {% if seleccionada.responsable %}
-                            {{ seleccionada.responsable.nombre }}
+                        {% if seleccionada.tiene_delegacion %}
+                            {% for p in delegados_personas %}
+                                <span class="chip chip-gris"><i class="bi bi-person"></i> {{ p.nombre }}</span>
+                            {% endfor %}
+                            {% for a in delegados_areas %}
+                                <span class="chip chip-verde"><i class="bi bi-diagram-3"></i> Área {{ a.nombre }}</span>
+                            {% endfor %}
                         {% else %}
                             <span class="text-danger fw-semibold">Sin asignar</span>
-                        {% endif %}
-                        {% for a in asignaciones_activas %}
-                            {% if a.responsable_id != seleccionada.responsable_id %}
-                                <span class="text-muted">· {{ a.responsable.nombre }}</span>
+                            {% if seleccionada.filtro_aplicado %}
+                                <span class="small text-muted">
+                                    (no se delegó automáticamente: coincidió el filtro «{{ seleccionada.filtro_aplicado }}»)
+                                </span>
                             {% endif %}
-                        {% endfor %}
-                        {% if puede_delegar %}
+                        {% endif %}
+                        {% if puede_delegar and not seleccionada.bloqueada_por_seguridad %}
                             <button type="button" class="btn btn-link btn-sm p-0 ms-2 align-baseline"
-                                    onclick="abrirDelegacion('{% if seleccionada.responsable %}reasignar{% else %}asignar{% endif %}')">
-                                {% if seleccionada.responsable %}Reasignar{% else %}Asignar{% endif %}
+                                    onclick="abrirDelegacion('{% if seleccionada.tiene_delegacion %}reasignar{% else %}asignar{% endif %}')">
+                                {% if seleccionada.tiene_delegacion %}Reasignar{% else %}Asignar{% endif %}
                             </button>
                         {% endif %}
                     </td></tr>
@@ -182,7 +225,11 @@
                     {% if seleccionada.adjuntos.all %}
                     <div class="mt-2 d-flex flex-wrap gap-2">
                         {% for adj in seleccionada.adjuntos.all %}
-                            {% if adj.archivo %}
+                            {% if seleccionada.bloqueada_por_seguridad %}
+                            <span class="btn btn-sm btn-light border disabled" title="Bloqueado por seguridad">
+                                <i class="bi bi-file-earmark-lock"></i> {{ adj.nombre }}
+                            </span>
+                            {% elif adj.archivo %}
                             <a href="{% url 'home:ver_adjunto' adj.id %}" target="_blank" rel="noopener noreferrer"
                                class="btn btn-sm btn-light border">
                                 <i class="bi bi-paperclip"></i> {{ adj.nombre }}
@@ -215,10 +262,26 @@
                             <span class="small text-muted ms-1">Se enviará a {{ r.correo_destinatario }} al firmar</span>
                         {% endif %}
                         <div class="small text-muted mt-1">
-                            {{ r.asunto }} · elaboró {{ r.usuario.get_full_name|default:r.usuario.username|default:r.funcionario_responsable }}
+                            {{ r.asunto }} · elaboró {% if r.usuario %}{{ r.usuario.get_full_name|default:r.usuario.username }}{% else %}{{ r.funcionario_responsable|default:"—" }}{% endif %}
                         </div>
+                        {% if r.adjuntos.all %}
+                        <div class="d-flex flex-wrap gap-1 mt-1">
+                            {% for anexo in r.adjuntos.all %}
+                                <a href="{% url 'home:ver_anexo_consecutivo' anexo.id %}" target="_blank" rel="noopener noreferrer"
+                                   class="btn btn-sm btn-light border py-0" title="{{ anexo.tamano|filesizeformat }}">
+                                    <i class="bi bi-paperclip"></i> {{ anexo.nombre }}
+                                </a>
+                            {% endfor %}
+                        </div>
+                        {% endif %}
                     </div>
                     <div class="d-flex gap-2 flex-shrink-0">
+                        {% if r.paquete_zip %}
+                            <a href="{% url 'home:descargar_paquete_consecutivo' r.id %}" class="btn btn-sm btn-outline-secondary"
+                               title="PDF firmado con sus anexos (.zip)">
+                                <i class="bi bi-file-earmark-zip"></i> ZIP
+                            </a>
+                        {% endif %}
                         {% if r.estado_flujo != "AUTORIZADO" %}
                             <a href="{% url 'home:editar_consecutivo' r.id %}" class="btn btn-sm btn-outline-primary">
                                 <i class="bi bi-pencil"></i> Editar
@@ -349,21 +412,12 @@
                                     {% endfor %}
                                 </div>
 
-                                <div class="row g-3">
-                                    <div class="col-md-6">
-                                        <label class="form-label fw-semibold" for="asignarResponsable">Asignar a</label>
-                                        <select name="responsable_id" id="asignarResponsable" class="form-select" required>
-                                            <option value="">-- Seleccione --</option>
-                                            {% for r in responsables %}
-                                            <option value="{{ r.id }}">{{ r.nombre }}{% if r.dependencia %} · {{ r.dependencia }}{% endif %}</option>
-                                            {% endfor %}
-                                        </select>
-                                    </div>
-                                    <div class="col-md-6">
-                                        <label class="form-label fw-semibold" for="asignarObs">Observación <span class="text-muted fw-normal">(opcional)</span></label>
-                                        <input type="text" name="observacion" id="asignarObs" class="form-control"
-                                               placeholder="Instrucción para el responsable">
-                                    </div>
+                                <h6 class="fw-bold mb-2">Asignar a</h6>
+                                {% include "home/partials/destinos_delegacion.html" with prefijo="asignar" %}
+                                <div class="mt-3">
+                                    <label class="form-label fw-semibold" for="asignarObs">Observación <span class="text-muted fw-normal">(opcional)</span></label>
+                                    <input type="text" name="observacion" id="asignarObs" class="form-control"
+                                           placeholder="Instrucción para el responsable">
                                 </div>
                             {% else %}
                                 <div class="text-center text-muted py-4">
@@ -387,7 +441,7 @@
                                     <select name="comunicacion_id" id="reasignarComunicacion" class="form-select" required>
                                         <option value="">-- Seleccione --</option>
                                         {% for c in asignadas %}
-                                        <option value="{{ c.id }}" data-actual="{{ c.responsable.nombre }}"
+                                        <option value="{{ c.id }}" data-actual="{{ c.delegado_a_texto }}"
                                                 {% if seleccionada and seleccionada.id == c.id %}selected{% endif %}>
                                             {{ c.radicado|default:"Sin radicado" }} · {{ c.asunto|default:"(Sin asunto)"|truncatechars:70 }}
                                         </option>
@@ -397,32 +451,38 @@
 
                                 <div class="col-12">
                                     <div class="actual-box">
-                                        <span class="text-muted small">Responsable actual</span>
+                                        <span class="text-muted small">A cargo actualmente</span>
                                         <div class="fw-semibold" id="responsableActual">—</div>
                                     </div>
                                 </div>
 
-                                <div class="col-md-6">
-                                    <label class="form-label fw-semibold" for="reasignarResponsable">Nuevo responsable</label>
-                                    <select name="responsable_id" id="reasignarResponsable" class="form-select" required>
-                                        <option value="">-- Seleccione --</option>
-                                        {% for r in responsables %}
-                                        <option value="{{ r.id }}">{{ r.nombre }}{% if r.dependencia %} · {{ r.dependencia }}{% endif %}</option>
-                                        {% endfor %}
-                                    </select>
+                                <div class="col-12">
+                                    <div class="d-flex flex-wrap gap-3">
+                                        <div class="form-check">
+                                            <input class="form-check-input" type="radio" name="mantener_actual" value="0"
+                                                   id="modoReemplazar" checked>
+                                            <label class="form-check-label" for="modoReemplazar">
+                                                <strong>Reemplazar</strong> a los actuales
+                                            </label>
+                                        </div>
+                                        <div class="form-check">
+                                            <input class="form-check-input" type="radio" name="mantener_actual" value="1"
+                                                   id="mantenerActual">
+                                            <label class="form-check-label" for="mantenerActual">
+                                                <strong>Agregar</strong> sin quitar a los actuales
+                                            </label>
+                                        </div>
+                                    </div>
                                 </div>
-                                <div class="col-md-6">
+
+                                <div class="col-12">
+                                    <h6 class="fw-bold mb-2">Nuevo(s) responsable(s)</h6>
+                                    {% include "home/partials/destinos_delegacion.html" with prefijo="reasignar" %}
+                                </div>
+                                <div class="col-12">
                                     <label class="form-label fw-semibold" for="reasignarMotivo">Motivo</label>
                                     <input type="text" name="observacion" id="reasignarMotivo" class="form-control"
                                            placeholder="¿Por qué se reasigna?" required>
-                                </div>
-                                <div class="col-12">
-                                    <div class="form-check">
-                                        <input class="form-check-input" type="checkbox" name="mantener_actual" value="1" id="mantenerActual">
-                                        <label class="form-check-label" for="mantenerActual">
-                                            Mantener también al responsable actual (agregar un responsable adicional)
-                                        </label>
-                                    </div>
                                 </div>
                             </div>
                         </form>
@@ -431,7 +491,7 @@
 
                 <p class="small text-muted mt-3 mb-0">
                     <i class="bi bi-envelope"></i>
-                    Al guardar se envía el correo de delegación al responsable y queda registrado en el historial.
+                    Al guardar se envía el correo de delegación a cada persona y a cada miembro de las áreas elegidas, y queda registrado en el historial.
                 </p>
             </div>
 
@@ -555,6 +615,17 @@
     background: #f8f9fa; border: 1px solid #dee2e6;
     border-radius: .375rem; padding: .5rem .75rem;
 }
+.lista-destinos {
+    max-height: 220px; overflow-y: auto;
+    border: 1px solid #dee2e6; border-radius: .375rem;
+}
+.destino-item {
+    display: flex; gap: .6rem; align-items: flex-start;
+    padding: .5rem .75rem .5rem 2.1rem; margin: 0;
+    border-bottom: 1px solid #f1f3f5; cursor: pointer;
+}
+.destino-item:last-child { border-bottom: 0; }
+.destino-item:hover { background: #f8f9fa; }
 
 .bandeja-wrap {
     display: flex;
@@ -730,6 +801,17 @@
             e.preventDefault();
             alert("Seleccione al menos una comunicación para asignar.");
         }
+    });
+
+    // Asignar y reasignar: al menos una persona o un área.
+    ["formAsignar", "formReasignar"].forEach(id => {
+        document.getElementById(id).addEventListener("submit", (e) => {
+            if (e.defaultPrevented) return;
+            if (!e.target.querySelector(".check-destino:checked")) {
+                e.preventDefault();
+                alert("Seleccione al menos una persona o un área.");
+            }
+        });
     });
 
     // Reasignar: mostrar responsable actual

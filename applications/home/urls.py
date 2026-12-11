@@ -32,6 +32,26 @@ urlpatterns = [
         name="ver_adjunto",
     ),
     path(
+        "entrada/<int:comunicacion_id>/paquete.zip",
+        views.descargar_paquete_radicado,
+        name="descargar_paquete_radicado",
+    ),
+    path(
+        "consecutivos/<int:consecutivo_id>/paquete.zip",
+        views.descargar_paquete_consecutivo,
+        name="descargar_paquete_consecutivo",
+    ),
+    path(
+        "consecutivos/anexos/<int:anexo_id>/",
+        views.ver_anexo_consecutivo,
+        name="ver_anexo_consecutivo",
+    ),
+    path(
+        "avisos/estado/",
+        views.avisos_estado,
+        name="avisos_estado",
+    ),
+    path(
         "entrada/novedades/",
         views.novedades_entradas,
         name="novedades_entradas",
@@ -94,6 +114,11 @@ urlpatterns = [
         views.eliminar_filtro_delegacion,
         name="eliminar_filtro_delegacion",
     ),
+    path(
+        "filtros-delegacion/<int:filtro_id>/coincidencia/",
+        views.cambiar_coincidencia_filtro,
+        name="cambiar_coincidencia_filtro",
+    ),
 
     # ======================================================
     # RESPONSABLES
@@ -110,6 +135,9 @@ urlpatterns = [
         views.editar_responsable,
         name="editar_responsable",
     ),
+
+    path("areas/nueva/", views.editar_area, name="nueva_area"),
+    path("areas/<int:area_id>/", views.editar_area, name="editar_area"),
 
     # ======================================================
     # GMAIL
@@ -243,6 +271,31 @@ path(
     "consecutivo-consultor/",
     views.consecutivo_consultor,
     name="consecutivo_consultor",
+    ),
+    path(
+    "seguridad/",
+    views.seguridad_panel,
+    name="seguridad",
+    ),
+    path(
+    "seguridad/configuracion/",
+    views.seguridad_configuracion,
+    name="seguridad_configuracion",
+    ),
+    path(
+    "seguridad/reporte/",
+    views.seguridad_reporte,
+    name="seguridad_reporte",
+    ),
+    path(
+    "seguridad/<int:comunicacion_id>/decidir/",
+    views.seguridad_decidir,
+    name="seguridad_decidir",
+    ),
+    path(
+    "consecutivo-consultor/contactos/",
+    views.buscar_contactos,
+    name="buscar_contactos",
     ),
     path(
     "bandeja-respuesta/",

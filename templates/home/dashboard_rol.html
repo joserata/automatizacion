@@ -58,7 +58,7 @@
                             <div class="text-truncate">{{ c.asunto }}</div>
                             <small class="text-muted">
                                 {% if c.comunicacion %}Respuesta a {{ c.comunicacion.radicado|default:"radicado" }} · {% endif %}
-                                elaboró {{ c.usuario.get_full_name|default:c.usuario.username|default:c.funcionario_responsable }}
+                                elaboró {% if c.usuario %}{{ c.usuario.get_full_name|default:c.usuario.username }}{% else %}{{ c.funcionario_responsable|default:"—" }}{% endif %}
                                 · {{ c.fecha_creacion|timesince }}
                             </small>
                         </div>
@@ -96,7 +96,7 @@
                             <div class="flex-grow-1 overflow-hidden">
                                 <div class="text-truncate">{{ e.asunto|default:"(Sin asunto)" }}</div>
                                 <small class="text-muted">
-                                    {% if e.responsable %}{{ e.responsable.nombre }}{% else %}Sin asignar{% endif %}
+                                    {% if e.tiene_delegacion %}{{ e.delegado_a_texto }}{% else %}Sin asignar{% endif %}
                                     · {{ e.fecha|date:"d/m/Y H:i" }}
                                 </small>
                             </div>

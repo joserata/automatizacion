@@ -151,6 +151,12 @@
                                 <i class="bi bi-file-earmark-pdf"></i>
                             </a>
                         {% endif %}
+                        {% if c.paquete_zip %}
+                            <a href="{% url 'home:descargar_paquete_consecutivo' c.id %}"
+                               class="btn btn-outline-secondary btn-sm" title="PDF firmado con sus anexos (.zip)">
+                                <i class="bi bi-file-earmark-zip"></i>
+                            </a>
+                        {% endif %}
                         {% if not c.documento and c.ubicacion|slice:":4" != "http" %}
                             <span class="text-muted small">Pendiente de firma</span>
                         {% endif %}

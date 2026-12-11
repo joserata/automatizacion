@@ -1,3 +1,4 @@
+import logging
 from pathlib import Path
 
 from django.utils import timezone
@@ -13,8 +14,11 @@ from reportlab.platypus import (
     Spacer,
 )
 
-from .models import Comunicacion
-from .drive_service import subir_pdf_a_drive
+from .models import Comunicacion, Historial
+from .drive_service import subir_pdf_a_drive, subir_zip_a_drive
+from .paquetes import crear_paquete_radicado
+
+logger = logging.getLogger(__name__)
 
 
 # ==========================================================
@@ -56,6 +60,48 @@ def _carpeta(tipo):
     )
 
     return carpeta
+
+
+# ==========================================================
+# PAQUETE ZIP DEL RADICADO
+# ==========================================================
+
+def _empaquetar_radicado(comunicacion, archivo_pdf):
+    """Crea (una sola vez) el zip del radicado y lo sube a Drive.
+
+    Nunca interrumpe la radicación: si algo falla queda en el log y se
+    reintenta en la siguiente sincronización.
+    """
+    if comunicacion.bloqueada_por_seguridad:
+        # Los adjuntos de un correo en cuarentena no se empaquetan ni se suben.
+        print("PAQUETE ZIP OMITIDO: correo bloqueado por seguridad")
+        return
+    try:
+        if not comunicacion.paquete_zip:
+            ruta = crear_paquete_radicado(comunicacion, archivo_pdf)
+            if not ruta:
+                return
+            Historial.objects.create(
+                comunicacion=comunicacion,
+                accion="Paquete ZIP generado",
+                descripcion=(
+                    f"{comunicacion.radicado}.zip con el radicado y "
+                    f"{comunicacion.adjuntos.count()} adjunto(s)."
+                ),
+            )
+            print("PAQUETE ZIP GENERADO:", ruta)
+
+        if not comunicacion.paquete_drive_url:
+            resultado = subir_zip_a_drive(comunicacion.paquete_zip.path, "ENTRADA")
+            url = resultado.get("webViewLink") if resultado else ""
+            if url:
+                comunicacion.paquete_drive_url = url[:300]
+                comunicacion.save(update_fields=["paquete_drive_url"])
+                print("PAQUETE ZIP SUBIDO A DRIVE:", url)
+    except Exception as error:
+        logger.warning(
+            "No fue posible completar el paquete ZIP de %s: %s", comunicacion.radicado, error,
+        )
 
 
 # ==========================================================
@@ -288,6 +334,16 @@ def generar_pdf(comunicacion: Comunicacion):
         raise FileNotFoundError(
             f"No se pudo generar el PDF: {archivo}"
         )
+
+    # ======================================================
+    # PAQUETE ZIP (RADICADO + ADJUNTOS DEL CORREO)
+    # ======================================================
+    #
+    # Se arma aquí porque, si la subida a Drive funciona, el PDF local se
+    # elimina más abajo.
+
+    if comunicacion.tipo == "ENTRADA":
+        _empaquetar_radicado(comunicacion, archivo)
 
     # ======================================================
     # SUBIR A GOOGLE DRIVE

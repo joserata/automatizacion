@@ -127,6 +127,15 @@
     <td>
 
         {{ correo.asunto|default:"(Sin asunto)" }}
+        {% if correo.bloqueada_por_seguridad %}
+            <span class="badge text-bg-danger d-inline-block mt-1" title="Bloqueado hasta que un Administrador lo revise">
+                <i class="bi bi-shield-fill-x"></i> En revisión de seguridad
+            </span>
+        {% elif correo.requiere_revision_seguridad %}
+            <span class="badge text-bg-warning d-inline-block mt-1" title="El análisis de seguridad lo marcó como sospechoso">
+                <i class="bi bi-shield-fill-exclamation"></i> Sospechoso
+            </span>
+        {% endif %}
 
     </td>
 
@@ -141,12 +150,18 @@
                 {% elif alerta.color_semaforo == "AMARILLO" %}
                     <span class="badge text-bg-warning" title="Vence: {{ alerta.fecha_vencimiento|date:'d/m/Y' }}">
                         <i class="bi bi-exclamation-triangle-fill"></i>
-                        {{ alerta.dias_restantes }} día{{ alerta.dias_restantes|pluralize }}
+                        {{ alerta.dias_restantes }} día{{ alerta.dias_restantes|pluralize }}{% if alerta.regla.tipo_dias == "HABILES" %} hábil{{ alerta.dias_restantes|pluralize:"es" }}{% endif %}
                     </span>
                 {% elif alerta.color_semaforo == "VERDE" %}
                     <span class="badge text-bg-success" title="Vence: {{ alerta.fecha_vencimiento|date:'d/m/Y' }}">
                         <i class="bi bi-check-circle-fill"></i>
-                        {{ alerta.dias_restantes }} día{{ alerta.dias_restantes|pluralize }}
+                        {{ alerta.dias_restantes }} día{{ alerta.dias_restantes|pluralize }}{% if alerta.regla.tipo_dias == "HABILES" %} hábil{{ alerta.dias_restantes|pluralize:"es" }}{% endif %}
+                    </span>
+                {% elif alerta.estado == "ATENDIDA" %}
+                    <span class="badge {% if alerta.atendida_a_tiempo %}text-bg-light border border-success text-success{% else %}text-bg-light border border-danger text-danger{% endif %}"
+                          title="Atendida el {{ alerta.fecha_atencion|date:'d/m/Y' }} · vencía el {{ alerta.fecha_vencimiento|date:'d/m/Y' }}">
+                        <i class="bi bi-check2-all"></i>
+                        Atendida {% if alerta.atendida_a_tiempo %}a tiempo{% else %}fuera de plazo{% endif %}
                     </span>
                 {% else %}
                     <span class="badge text-bg-secondary">{{ alerta.get_estado_display }}</span>
@@ -198,6 +213,13 @@
         No generado
     </span>
 
+{% endif %}
+{% if correo.paquete_zip and not correo.bloqueada_por_seguridad %}
+    <a href="{% url 'home:descargar_paquete_radicado' correo.id %}"
+       class="btn btn-sm btn-outline-secondary"
+       title="Radicado con sus adjuntos (.zip)">
+        <i class="bi bi-file-earmark-zip"></i>
+    </a>
 {% endif %}
 
     </td>

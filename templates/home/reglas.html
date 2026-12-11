@@ -6,7 +6,47 @@
 </div>
 <div ><div class="card-body">
 <p>Cada palabra se asigna a un responsable propio. Al coincidir en un correo entrante, se radica y queda delegado automaticamente.</p>
-<table class="table table-bordered align-middle"><thead><tr><th>Palabra</th><th>Responsable</th><th>Correo</th><th>Activa</th><th></th></tr></thead>
-<tbody>{% for regla in reglas %}<tr><td>{{ regla.palabra }}</td><td>{{ regla.responsable.nombre }}</td><td>{{ regla.responsable.correo }}</td><td>{% if regla.activa and regla.responsable.activo %}<span class="badge text-bg-success">Si</span>{% else %}<span class="badge text-bg-secondary">No</span>{% endif %}</td><td><a class="btn btn-sm btn-outline-secondary" href="{% url 'home:editar_regla' regla.id %}">Editar regla</a> <a class="btn btn-sm btn-outline-primary" href="{% url 'home:editar_responsable' regla.responsable.id %}">Editar responsable</a></td></tr>{% empty %}<tr><td colspan="5" class="text-center">No hay reglas configuradas.</td></tr>{% endfor %}</tbody></table>
+<p class="small text-muted">Coincidencia — {{ ayuda_coincidencia }}<br>Prioridad — {{ ayuda_prioridad }}</p>
+<table class="table table-bordered align-middle"><thead><tr><th>Prioridad</th><th>Palabra</th><th>Coincidencia</th><th>Responsable</th><th>Correo</th><th>Activa</th><th></th></tr></thead>
+<tbody>{% for regla in reglas %}<tr><td>{{ regla.prioridad }}</td><td>{{ regla.palabra }}</td><td>{{ regla.get_coincidencia_display }}</td><td>{{ regla.responsable.nombre }}</td><td>{{ regla.responsable.correo }}</td><td>{% if regla.activa and regla.responsable.activo %}<span class="badge text-bg-success">Si</span>{% else %}<span class="badge text-bg-secondary">No</span>{% endif %}</td><td><a class="btn btn-sm btn-outline-secondary" href="{% url 'home:editar_regla' regla.id %}">Editar regla</a> <a class="btn btn-sm btn-outline-primary" href="{% url 'home:editar_responsable' regla.responsable.id %}">Editar responsable</a></td></tr>{% empty %}<tr><td colspan="7" class="text-center">No hay reglas configuradas.</td></tr>{% endfor %}</tbody></table>
 </div></div>
+
+<div class="d-flex justify-content-between align-items-center mt-5 mb-2">
+  <h4 class="mb-0">Áreas</h4>
+  <a class="btn btn-outline-primary" href="{% url 'home:nueva_area' %}">Nueva área</a>
+</div>
+<p class="text-muted">Un radicado se puede delegar o reasignar a una o varias áreas; todos sus miembros lo ven en su bandeja y reciben el aviso.</p>
+<table class="table table-bordered align-middle">
+  <thead><tr><th>Área</th><th>Miembros</th><th>Activa</th><th></th></tr></thead>
+  <tbody>
+  {% for area in areas %}
+    <tr>
+      <td>{{ area.nombre }}{% if area.descripcion %}<small class="d-block text-muted">{{ area.descripcion }}</small>{% endif %}</td>
+      <td>{% for m in area.miembros.all %}{{ m.nombre }}{% if not m.activo %} <span class="text-muted">(inactivo)</span>{% endif %}{% if not forloop.last %}, {% endif %}{% empty %}<span class="text-danger">Sin miembros</span>{% endfor %}</td>
+      <td>{% if area.activa %}<span class="badge text-bg-success">Si</span>{% else %}<span class="badge text-bg-secondary">No</span>{% endif %}</td>
+      <td><a class="btn btn-sm btn-outline-secondary" href="{% url 'home:editar_area' area.id %}">Editar</a></td>
+    </tr>
+  {% empty %}
+    <tr><td colspan="4" class="text-center">No hay áreas configuradas.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+
+<h4 class="mt-5 mb-2">Responsables</h4>
+<p class="text-muted">El <strong>usuario del sistema</strong> es quien ve en su bandeja lo que se delega a ese responsable (directamente o por sus áreas).</p>
+<table class="table table-bordered align-middle">
+  <thead><tr><th>Nombre</th><th>Correo</th><th>Usuario del sistema</th><th>Áreas</th><th>Activo</th><th></th></tr></thead>
+  <tbody>
+  {% for r in responsables %}
+    <tr>
+      <td>{{ r.nombre }}</td>
+      <td>{{ r.correo }}</td>
+      <td>{% if r.usuario %}{{ r.usuario.get_full_name|default:r.usuario.username }}{% else %}<span class="text-danger">Sin enlazar</span>{% endif %}</td>
+      <td>{% for a in r.areas.all %}{{ a.nombre }}{% if not forloop.last %}, {% endif %}{% empty %}—{% endfor %}</td>
+      <td>{% if r.activo %}<span class="badge text-bg-success">Si</span>{% else %}<span class="badge text-bg-secondary">No</span>{% endif %}</td>
+      <td><a class="btn btn-sm btn-outline-primary" href="{% url 'home:editar_responsable' r.id %}">Editar</a></td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
 {% endblock %}

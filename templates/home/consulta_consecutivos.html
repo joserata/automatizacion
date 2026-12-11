@@ -291,6 +291,26 @@
                                 {% else %}
                                     <span class="text-muted small">Sin PDF</span>
                                 {% endif %}
+                                {% if consecutivo.paquete_zip %}
+                                    <a class="btn btn-sm btn-outline-secondary mt-1"
+                                       href="{% url 'home:descargar_paquete_consecutivo' consecutivo.id %}"
+                                       title="Descargar el PDF firmado con sus anexos (.zip)">
+                                        <i class="bi bi-file-earmark-zip"></i> ZIP
+                                    </a>
+                                {% endif %}
+                                {% if consecutivo.adjuntos.all %}
+                                    <div class="small text-start mt-2">
+                                        <span class="text-muted d-block">Anexos:</span>
+                                        {% for anexo in consecutivo.adjuntos.all %}
+                                            <a class="d-block text-truncate" style="max-width: 180px;"
+                                               href="{% url 'home:ver_anexo_consecutivo' anexo.id %}"
+                                               target="_blank" rel="noopener noreferrer"
+                                               title="{{ anexo.nombre }} ({{ anexo.tamano|filesizeformat }})">
+                                                <i class="bi bi-paperclip"></i> {{ anexo.nombre }}
+                                            </a>
+                                        {% endfor %}
+                                    </div>
+                                {% endif %}
                             </td>
                             <td class="text-center">
                                 {% if consecutivo.estado_flujo != "AUTORIZADO" %}

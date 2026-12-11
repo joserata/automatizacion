@@ -105,3 +105,7 @@ def generar_pdf_consecutivo(consecutivo, datos):
     nombre = consecutivo.consecutivo.replace("/", "-")
     consecutivo.documento.save(f"{nombre}.pdf", ContentFile(archivo.getvalue()), save=False)
     consecutivo.save(update_fields=["documento", "fecha_actualizacion"])
+
+    # Si lleva anexos, se empaqueta el PDF firmado con ellos en un .zip.
+    from .paquetes import crear_paquete_consecutivo
+    crear_paquete_consecutivo(consecutivo)

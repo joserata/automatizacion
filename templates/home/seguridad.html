@@ -1,0 +1,237 @@
+{% extends "base.html" %}
+
+{% block content %}
+
+<div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
+    <div>
+        <h2 class="mb-0"><i class="bi bi-shield-lock"></i> Seguridad del correo</h2>
+        <p class="text-muted mb-0 small">
+            Cada correo de entrada se analiza al llegar (remitente, contenido, enlaces y adjuntos).
+            Los peligrosos quedan en cuarentena: no se delegan y sus adjuntos no se entregan hasta que usted decida.
+        </p>
+    </div>
+    <div class="d-flex gap-2">
+        <a href="{% url 'home:seguridad_reporte' %}" class="btn btn-outline-primary"><i class="bi bi-bar-chart"></i> Reporte</a>
+        <a href="{% url 'home:seguridad_configuracion' %}" class="btn btn-outline-secondary"><i class="bi bi-sliders"></i> Configuración</a>
+    </div>
+</div>
+
+<ul class="nav nav-tabs mb-0">
+    {% for p in pestanas %}
+    <li class="nav-item">
+        <a class="nav-link {% if filtro == p.clave %}active fw-semibold{% endif %}" href="?filtro={{ p.clave }}">
+            {{ p.titulo }}
+            {% if p.cantidad %}
+                <span class="badge {% if p.clave == 'cuarentena' %}text-bg-danger{% elif p.clave == 'sospechosos' %}text-bg-warning{% else %}text-bg-secondary{% endif %}">{{ p.cantidad }}</span>
+            {% endif %}
+        </a>
+    </li>
+    {% endfor %}
+</ul>
+
+<div class="seg-wrap">
+
+    <!-- LISTA -->
+    <aside class="seg-lista">
+        {% for c in comunicaciones %}
+        <a href="?filtro={{ filtro }}&id={{ c.id }}"
+           class="seg-item {% if seleccionada and seleccionada.id == c.id %}activa{% endif %}">
+            <span class="seg-escudo nivel-{{ c.seguridad_nivel|lower }}" title="{{ c.get_seguridad_nivel_display }}">
+                <i class="bi {% if c.seguridad_nivel == 'PELIGROSO' %}bi-shield-fill-x{% elif c.seguridad_nivel == 'SOSPECHOSO' %}bi-shield-fill-exclamation{% else %}bi-shield-fill-check{% endif %}"></i>
+            </span>
+            <div class="flex-grow-1 overflow-hidden">
+                <div class="d-flex justify-content-between gap-2">
+                    <strong class="text-truncate">{{ c.radicado|default:"Sin radicado" }}</strong>
+                    <small class="text-muted text-nowrap">{{ c.fecha|date:"d/m/Y H:i" }}</small>
+                </div>
+                <div class="small text-truncate">{{ c.remitente }}</div>
+                <div class="small text-muted text-truncate">{{ c.asunto|default:"(Sin asunto)" }}</div>
+                <div class="mt-1 d-flex flex-wrap gap-1 align-items-center">
+                    <span class="seg-chip nivel-{{ c.seguridad_nivel|lower }}">{{ c.get_seguridad_nivel_display }} · {{ c.seguridad_puntaje }}/100</span>
+                    {% if c.seguridad_estado %}
+                        <span class="seg-chip estado-{{ c.seguridad_estado|lower }}">{{ c.get_seguridad_estado_display }}</span>
+                    {% endif %}
+                    {% if c.tiene_adjuntos %}<i class="bi bi-paperclip text-muted"></i>{% endif %}
+                </div>
+            </div>
+        </a>
+        {% empty %}
+        <div class="text-center text-muted p-4">
+            <i class="bi bi-shield-check fs-1 d-block mb-2 text-success"></i>
+            No hay correos en esta vista.
+        </div>
+        {% endfor %}
+    </aside>
+
+    <!-- DETALLE -->
+    <section class="seg-detalle">
+    {% if seleccionada %}
+        {% with c=seleccionada %}
+
+        <div class="seg-cabecera nivel-{{ c.seguridad_nivel|lower }}">
+            <div class="d-flex justify-content-between align-items-start flex-wrap gap-2">
+                <div>
+                    <div class="seg-etiqueta">
+                        {% if c.seguridad_estado == "CUARENTENA" %}<i class="bi bi-lock-fill"></i> En cuarentena
+                        {% elif c.seguridad_estado == "AMENAZA" %}<i class="bi bi-x-octagon-fill"></i> Amenaza confirmada
+                        {% elif c.seguridad_estado == "LIBERADO" %}<i class="bi bi-unlock-fill"></i> Liberado
+                        {% else %}<i class="bi bi-exclamation-triangle-fill"></i> {{ c.get_seguridad_nivel_display }}{% endif %}
+                    </div>
+                    <h4 class="fw-bold mb-1">{{ c.radicado|default:"Sin radicado" }}</h4>
+                    <div>{{ c.asunto|default:"(Sin asunto)" }}</div>
+                </div>
+                <div class="text-end">
+                    <div class="seg-puntaje">{{ c.seguridad_puntaje }}<small>/100</small></div>
+                    <div class="small">Riesgo {{ c.get_seguridad_nivel_display|lower }}</div>
+                </div>
+            </div>
+        </div>
+
+        <table class="table table-sm mt-3 seg-tabla">
+            <tr><th>De</th><td>{{ c.remitente }}</td></tr>
+            <tr><th>Fecha</th><td>{{ c.fecha|date:"d/m/Y H:i" }}</td></tr>
+            <tr><th>Para</th><td>{{ c.destinatarios|default:"—" }}</td></tr>
+            <tr><th>Autenticación</th><td>{{ autenticacion|default:"Sin datos de autenticación" }}</td></tr>
+            <tr><th>Delegado a</th><td>{% if c.tiene_delegacion %}{{ c.delegado_a_texto }}{% else %}Sin asignar{% endif %}</td></tr>
+            {% if c.seguridad_revisado_por %}
+            <tr><th>Revisó</th><td>
+                {{ c.seguridad_revisado_por.get_full_name|default:c.seguridad_revisado_por.username }}
+                · {{ c.seguridad_fecha_revision|date:"d/m/Y H:i" }}
+                {% if c.seguridad_observacion %}<div class="text-muted small">{{ c.seguridad_observacion }}</div>{% endif %}
+            </td></tr>
+            {% endif %}
+        </table>
+
+        <h6 class="fw-bold mt-4">¿Por qué se marcó?</h6>
+        {% if senales %}
+        <ul class="list-group mb-3">
+            {% for s in senales %}
+            <li class="list-group-item d-flex justify-content-between align-items-start gap-3">
+                <div>
+                    <span class="seg-categoria">{{ s.categoria|capfirst }}</span>
+                    {% if s.critica %}<span class="badge text-bg-danger ms-1">Crítica</span>{% endif %}
+                    <div>{{ s.detalle }}</div>
+                </div>
+                <span class="badge {% if s.peso < 0 %}text-bg-success{% elif s.peso >= 40 or s.critica %}text-bg-danger{% elif s.peso >= 20 %}text-bg-warning{% else %}text-bg-secondary{% endif %} text-nowrap">
+                    {% if s.peso > 0 %}+{% endif %}{{ s.peso }}
+                </span>
+            </li>
+            {% endfor %}
+        </ul>
+        {% else %}
+            <p class="text-muted">No se detectaron señales de riesgo.</p>
+        {% endif %}
+
+        <h6 class="fw-bold mt-4">Adjuntos</h6>
+        {% if c.adjuntos.all %}
+            <ul class="list-unstyled small mb-1">
+            {% for adj in c.adjuntos.all %}
+                <li><i class="bi bi-file-earmark-lock"></i> {{ adj.nombre }} <span class="text-muted">· {{ adj.tipo|default:"tipo desconocido" }} · {{ adj.tamano|filesizeformat }}</span></li>
+            {% endfor %}
+            </ul>
+            {% if c.bloqueada_por_seguridad %}
+                <p class="small text-danger mb-0"><i class="bi bi-lock"></i> Por seguridad no se pueden abrir desde el sistema mientras el correo esté bloqueado.</p>
+            {% endif %}
+        {% else %}
+            <p class="small text-muted">Sin adjuntos.</p>
+        {% endif %}
+
+        <h6 class="fw-bold mt-4">Mensaje <span class="text-muted fw-normal small">(texto plano, enlaces desactivados)</span></h6>
+        <div class="seg-mensaje">{{ c.mensaje|striptags|truncatechars:20000 }}</div>
+
+        <!-- DECISIÓN -->
+        <div class="seg-decision mt-4">
+            <h6 class="fw-bold">Decisión del Administrador</h6>
+            <form method="post" action="{% url 'home:seguridad_decidir' c.id %}">
+                {% csrf_token %}
+                <input type="hidden" name="filtro" value="{{ filtro }}">
+                <textarea name="observacion" class="form-control mb-2" rows="2" required
+                          placeholder="Observación obligatoria: qué revisó y por qué decide (p. ej. confirmé con el remitente por teléfono)"></textarea>
+                <div class="d-flex flex-wrap gap-2">
+                    {% if c.seguridad_estado != "LIBERADO" %}
+                    <button type="submit" name="accion" value="liberar" class="btn btn-success"
+                            onclick="return confirm('¿Liberar este correo? {% if c.bloqueada_por_seguridad %}Seguirá el flujo normal: se empaquetarán sus adjuntos y se delegará según las reglas.{% else %}Quedará marcado como revisado.{% endif %}')">
+                        <i class="bi bi-unlock"></i> {% if c.bloqueada_por_seguridad %}Liberar (no es amenaza){% else %}Marcar como revisado (no es amenaza){% endif %}
+                    </button>
+                    {% endif %}
+                    {% if c.seguridad_estado != "AMENAZA" %}
+                    <button type="submit" name="accion" value="amenaza" class="btn btn-danger"
+                            onclick="return confirm('¿Confirmar que es una amenaza? Quedará bloqueado como evidencia{% if c.tiene_delegacion %} y se retirará de las bandejas de quienes lo tienen asignado{% endif %}.')">
+                        <i class="bi bi-x-octagon"></i> Confirmar amenaza
+                    </button>
+                    {% endif %}
+                </div>
+            </form>
+        </div>
+
+        {% if historial_seguridad %}
+        <h6 class="fw-bold mt-4">Historial de seguridad</h6>
+        <ul class="list-unstyled small">
+            {% for h in historial_seguridad %}
+            <li class="mb-1">
+                <strong>{{ h.fecha|date:"d/m/Y H:i" }}</strong> · {{ h.accion }}
+                {% if h.usuario %}· {{ h.usuario.get_full_name|default:h.usuario.username }}{% endif %}
+                <div class="text-muted">{{ h.descripcion|truncatechars:400 }}</div>
+            </li>
+            {% endfor %}
+        </ul>
+        {% endif %}
+
+        {% endwith %}
+    {% else %}
+        <div class="seg-vacio">
+            <i class="bi bi-shield-lock"></i>
+            <h5 class="fw-bold mt-3">Seleccione un correo</h5>
+            <p class="text-muted mb-0">Verá por qué se marcó y podrá liberarlo o confirmar que es una amenaza.</p>
+        </div>
+    {% endif %}
+    </section>
+</div>
+
+<style>
+.seg-wrap {
+    display: flex; height: calc(100vh - 220px); min-height: 520px;
+    border: 1px solid #dee2e6; border-top: 0; border-radius: 0 0 .5rem .5rem;
+    overflow: hidden; background: #fff;
+}
+.seg-lista { width: 380px; flex-shrink: 0; overflow-y: auto; border-right: 1px solid #dee2e6; background: #f8f9fb; }
+.seg-item {
+    display: flex; gap: .75rem; padding: .75rem 1rem; border-bottom: 1px solid #e9ecef;
+    color: inherit; text-decoration: none; border-left: 4px solid transparent;
+}
+.seg-item:hover { background: #eef3fb; color: inherit; }
+.seg-item.activa { background: #dbe8fb; border-left-color: #0d6efd; }
+.seg-escudo { font-size: 1.6rem; line-height: 1; }
+.seg-detalle { flex: 1; overflow-y: auto; padding: 1.5rem; padding-bottom: 120px; }
+
+.nivel-peligroso { color: #b02a37; }
+.nivel-sospechoso { color: #997404; }
+.nivel-seguro { color: #146c43; }
+.seg-chip { font-size: .72rem; border-radius: 1rem; padding: .1rem .5rem; border: 1px solid currentColor; background: #fff; }
+.seg-chip.estado-cuarentena, .seg-chip.estado-amenaza { color: #fff; background: #b02a37; border-color: #b02a37; }
+.seg-chip.estado-liberado { color: #146c43; }
+
+.seg-cabecera { border-radius: .5rem; padding: 1rem 1.25rem; border: 1px solid; }
+.seg-cabecera.nivel-peligroso { background: #f8d7da; border-color: #f1aeb5; color: #58151c; }
+.seg-cabecera.nivel-sospechoso { background: #fff3cd; border-color: #ffe69c; color: #664d03; }
+.seg-cabecera.nivel-seguro { background: #d1e7dd; border-color: #a3cfbb; color: #0a3622; }
+.seg-etiqueta { text-transform: uppercase; font-size: .75rem; font-weight: 700; letter-spacing: .05em; }
+.seg-puntaje { font-size: 2.2rem; font-weight: 700; line-height: 1; }
+.seg-puntaje small { font-size: .9rem; font-weight: 400; }
+.seg-tabla th { width: 130px; color: #6c757d; font-weight: 500; }
+.seg-categoria { font-size: .72rem; text-transform: uppercase; color: #6c757d; letter-spacing: .04em; }
+.seg-mensaje {
+    white-space: pre-wrap; word-break: break-word; max-height: 320px; overflow-y: auto;
+    background: #f8f9fa; border: 1px solid #dee2e6; border-radius: .375rem; padding: .75rem;
+    font-size: .875rem; font-family: ui-monospace, Consolas, monospace;
+}
+.seg-decision { border: 1px solid #dee2e6; border-radius: .5rem; padding: 1rem; background: #fcfcfd; }
+.seg-vacio { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; color: #6c757d; }
+.seg-vacio > i { font-size: 3rem; color: #0d6efd; }
+@media (max-width: 991px) {
+    .seg-wrap { flex-direction: column; height: auto; }
+    .seg-lista { width: 100%; max-height: 45vh; border-right: 0; border-bottom: 1px solid #dee2e6; }
+}
+</style>
+
+{% endblock %}

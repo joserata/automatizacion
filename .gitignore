@@ -20,3 +20,11 @@ media/adjuntos/
 config/*BACKUP*.json
 config/*backup*.json
 staticfiles/
+
+# Claves locales
+.env
+
+# Datos (no van al repositorio público: contienen documentos y datos personales)
+media/
+*.sqlite3
+respaldo*.json

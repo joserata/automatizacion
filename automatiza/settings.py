@@ -19,16 +19,44 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/5.2/howto/deployment/checklist/
 
-# En producción estos valores se definen con variables de entorno (ver
-# config/README.md, "Puesta en producción"). Los valores por defecto son los
-# de desarrollo, para que el equipo local siga funcionando igual.
+# Estos valores se definen con variables de entorno o en el archivo `.env`
+# de la raíz del proyecto (ver config/README.md y `.env.ejemplo`). El `.env`
+# no se sube al repositorio: ahí van las claves.
 import os
 
+from django.core.exceptions import ImproperlyConfigured
+
+
+def _cargar_env(ruta):
+    """Carga `CLAVE=valor` de un archivo .env sin pisar variables ya definidas."""
+    if not ruta.exists():
+        return
+    for linea in ruta.read_text(encoding="utf-8-sig").splitlines():
+        linea = linea.strip()
+        if not linea or linea.startswith("#") or "=" not in linea:
+            continue
+        clave, valor = linea.split("=", 1)
+        valor = valor.strip()
+        if len(valor) >= 2 and valor[0] == valor[-1] and valor[0] in "\"'":
+            valor = valor[1:-1]
+        os.environ.setdefault(clave.strip(), valor)
+
+
+_cargar_env(BASE_DIR / ".env")
+
+
+def _requerida(nombre):
+    valor = os.getenv(nombre)
+    if not valor:
+        raise ImproperlyConfigured(
+            f"Falta la variable {nombre}. Defínala en el archivo .env "
+            "(copie .env.ejemplo) o como variable de entorno."
+        )
+    return valor
+
+
 # SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = os.getenv(
-    "DJANGO_SECRET_KEY",
-    "django-insecure-u!qho$r(lzlylpa_)jw4)8heeuov^y7vsq9^_h)a1j7p#ow03^",
-)
+SECRET_KEY = _requerida("DJANGO_SECRET_KEY")
 
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = os.getenv("DJANGO_DEBUG", "true").lower() == "true"
@@ -101,31 +129,14 @@ WSGI_APPLICATION = "automatiza.wsgi.application"
 # https://docs.djangoproject.com/en/5.2/ref/settings/#databases
 
 DATABASES = {
-
     "default": {
-
-        "ENGINE": "django.db.backends.mysql",
-
-        "NAME": "rpa",
-
-        "USER": "root",
-
-        "PASSWORD": "Admin123*/",
-
-        "HOST": "127.0.0.1",
-
-        "PORT": "3306",
-
-        "OPTIONS": {
-
-            "charset": "utf8mb4",
-
-            "init_command": "SET sql_mode='STRICT_TRANS_TABLES'",
-
-        },
-
+        "ENGINE": "django.db.backends.postgresql",
+        "NAME": os.getenv("DB_NAME", "rpa"),
+        "USER": os.getenv("DB_USER", "postgres"),
+        "PASSWORD": _requerida("DB_PASSWORD"),
+        "HOST": os.getenv("DB_HOST", "127.0.0.1"),
+        "PORT": os.getenv("DB_PORT", "5432"),
     }
-
 }
 
 
@@ -205,5 +216,11 @@ GMAIL_TOKEN_FILE = BASE_DIR / "config" / "google_token.json"
 GMAIL_AUTO_SYNC_ENABLED = os.getenv("GMAIL_AUTO_SYNC_ENABLED", "true").lower() == "true"
 # Cada cuántos segundos se revisa Gmail automáticamente (mínimo 60).
 GMAIL_AUTO_SYNC_INTERVAL = int(os.getenv("GMAIL_AUTO_SYNC_INTERVAL", "60"))
+# Análisis de seguridad de los correos de entrada (applications/comunicaciones/seguridad.py).
+# Dominios propios: los que se suelen suplantar y en los que se confía si están verificados.
+SEGURIDAD_DOMINIOS_CONFIANZA = os.getenv("SEGURIDAD_DOMINIOS_CONFIANZA", "unal.edu.co")
+# Puntaje (0-100) desde el que un correo es sospechoso / peligroso (cuarentena).
+SEGURIDAD_UMBRAL_SOSPECHOSO = int(os.getenv("SEGURIDAD_UMBRAL_SOSPECHOSO", "30"))
+SEGURIDAD_UMBRAL_PELIGROSO = int(os.getenv("SEGURIDAD_UMBRAL_PELIGROSO", "60"))
 LANGUAGE_CODE = "es-co"
 TIME_ZONE = "America/Bogota"

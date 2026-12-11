@@ -1,0 +1,121 @@
+{% extends "base.html" %}
+
+{% block content %}
+
+<div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
+    <div>
+        <h2 class="mb-0"><i class="bi bi-bar-chart"></i> Reporte de seguridad del correo</h2>
+        <p class="text-muted mb-0 small">Correos de entrada analizados del {{ desde|date:"d/m/Y" }} al {{ hasta|date:"d/m/Y" }}.</p>
+    </div>
+    <div class="d-flex gap-2">
+        <a href="{% url 'home:seguridad' %}" class="btn btn-outline-secondary"><i class="bi bi-arrow-left"></i> Cuarentena</a>
+        <a href="{% url 'home:seguridad_configuracion' %}" class="btn btn-outline-secondary"><i class="bi bi-sliders"></i> Configuración</a>
+    </div>
+</div>
+
+<form method="get" class="d-flex flex-wrap align-items-end gap-2 mb-4">
+    <div>
+        <label class="form-label small mb-1" for="desde">Desde</label>
+        <input type="date" id="desde" name="desde" value="{{ desde|date:'Y-m-d' }}" class="form-control">
+    </div>
+    <div>
+        <label class="form-label small mb-1" for="hasta">Hasta</label>
+        <input type="date" id="hasta" name="hasta" value="{{ hasta|date:'Y-m-d' }}" class="form-control">
+    </div>
+    <button class="btn btn-primary"><i class="bi bi-funnel"></i> Ver</button>
+    <button class="btn btn-success" name="formato" value="excel"><i class="bi bi-file-earmark-excel"></i> Descargar Excel</button>
+</form>
+
+<div class="row g-3 mb-4">
+    <div class="col-6 col-lg-2"><div class="rep-tile"><div class="rep-num">{{ total }}</div><div class="rep-txt">Analizados</div></div></div>
+    {% for n in niveles %}
+    <div class="col-6 col-lg-2"><div class="rep-tile nivel-{{ n.clave|lower }}"><div class="rep-num">{{ n.cantidad }}</div><div class="rep-txt">{{ n.titulo }} · {{ n.porcentaje }}%</div></div></div>
+    {% endfor %}
+    <div class="col-6 col-lg-2"><div class="rep-tile"><div class="rep-num">{{ amenazas }}</div><div class="rep-txt">Amenazas confirmadas</div></div></div>
+    <div class="col-6 col-lg-2"><div class="rep-tile"><div class="rep-num">{{ liberados }}</div><div class="rep-txt">Liberados</div></div></div>
+</div>
+
+<div class="row g-3 mb-4">
+    <div class="col-md-4">
+        <div class="card h-100"><div class="card-body">
+            <h6 class="fw-bold">Pendientes de decisión</h6>
+            <p class="mb-1"><span class="badge text-bg-danger">{{ en_cuarentena }}</span> en cuarentena</p>
+            <p class="mb-3"><span class="badge text-bg-warning">{{ sospechosos_sin_revisar }}</span> sospechosos sin revisar</p>
+            <h6 class="fw-bold">Tiempo de respuesta</h6>
+            <p class="mb-0">
+                {% if horas_promedio_revision is not None %}
+                    {{ horas_promedio_revision }} horas en promedio desde que llega el correo hasta la decisión.
+                {% else %}
+                    <span class="text-muted">Sin decisiones en el periodo.</span>
+                {% endif %}
+            </p>
+        </div></div>
+    </div>
+    <div class="col-md-4">
+        <div class="card h-100"><div class="card-body">
+            <h6 class="fw-bold">Señales más frecuentes</h6>
+            {% if senales %}
+            <table class="table table-sm mb-0">
+                {% for s in senales %}<tr><td>{{ s.nombre }}</td><td class="text-end">{{ s.cantidad }}</td></tr>{% endfor %}
+            </table>
+            {% else %}<p class="text-muted mb-0">Sin señales de riesgo en el periodo.</p>{% endif %}
+        </div></div>
+    </div>
+    <div class="col-md-4">
+        <div class="card h-100"><div class="card-body">
+            <h6 class="fw-bold">Dominios con más correos riesgosos</h6>
+            {% if dominios %}
+            <table class="table table-sm mb-0">
+                {% for d in dominios %}<tr><td>{{ d.dominio }}</td><td class="text-end">{{ d.cantidad }}</td></tr>{% endfor %}
+            </table>
+            {% else %}<p class="text-muted mb-0">Ninguno en el periodo.</p>{% endif %}
+        </div></div>
+    </div>
+</div>
+
+<div class="row g-3">
+    <div class="col-lg-5">
+        <h6 class="fw-bold">Por mes</h6>
+        <table class="table table-sm table-bordered">
+            <thead><tr><th>Mes</th><th class="text-end">Seguros</th><th class="text-end">Sospechosos</th><th class="text-end">Peligrosos</th><th class="text-end">Total</th></tr></thead>
+            <tbody>
+            {% for fila in por_mes %}
+                <tr><td>{{ fila.mes }}</td><td class="text-end">{{ fila.SEGURO }}</td><td class="text-end">{{ fila.SOSPECHOSO }}</td><td class="text-end">{{ fila.PELIGROSO }}</td><td class="text-end fw-semibold">{{ fila.total }}</td></tr>
+            {% empty %}
+                <tr><td colspan="5" class="text-center text-muted">Sin correos analizados en el periodo.</td></tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    <div class="col-lg-7">
+        <h6 class="fw-bold">Amenazas confirmadas</h6>
+        <table class="table table-sm table-bordered">
+            <thead><tr><th>Radicado</th><th>Fecha</th><th>Remitente</th><th>Revisó</th></tr></thead>
+            <tbody>
+            {% for c in amenazas_lista %}
+                <tr>
+                    <td><a href="{% url 'home:seguridad' %}?filtro=revisados&id={{ c.id }}">{{ c.radicado|default:"Sin radicado" }}</a></td>
+                    <td>{{ c.fecha|date:"d/m/Y" }}</td>
+                    <td class="text-truncate" style="max-width: 260px">{{ c.remitente }}</td>
+                    <td>{% if c.seguridad_revisado_por %}{{ c.seguridad_revisado_por.get_full_name|default:c.seguridad_revisado_por.username }}{% endif %}</td>
+                </tr>
+            {% empty %}
+                <tr><td colspan="4" class="text-center text-muted">Ninguna en el periodo.</td></tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+
+<style>
+.rep-tile { border: 1px solid #dee2e6; border-radius: .5rem; padding: .9rem 1rem; background: #fff; height: 100%; }
+.rep-num { font-size: 1.8rem; font-weight: 700; line-height: 1.1; }
+.rep-txt { font-size: .85rem; color: #6c757d; }
+.rep-tile.nivel-peligroso { border-color: #f1aeb5; background: #fdf1f2; }
+.rep-tile.nivel-peligroso .rep-num { color: #b02a37; }
+.rep-tile.nivel-sospechoso { border-color: #ffe69c; background: #fffaeb; }
+.rep-tile.nivel-sospechoso .rep-num { color: #997404; }
+.rep-tile.nivel-seguro .rep-num { color: #146c43; }
+</style>
+
+{% endblock %}

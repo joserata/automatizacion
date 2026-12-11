@@ -316,6 +316,7 @@ def buscar_pdf_existente(
     servicio,
     nombre,
     carpeta_id,
+    mimetype="application/pdf",
 ):
     """
     Busca un PDF por nombre dentro de una carpeta
@@ -386,10 +387,10 @@ def buscar_pdf_existente(
 
     for archivo in archivos:
 
-        if archivo.get("mimeType") == "application/pdf":
+        if archivo.get("mimeType") == mimetype:
 
             print(
-                "PDF existente encontrado en Google Drive:"
+                "Archivo existente encontrado en Google Drive:"
             )
 
             print(
@@ -417,8 +418,25 @@ def subir_pdf_a_drive(
     archivo,
     tipo,
 ):
+    """Sube un PDF a Google Drive (ver subir_archivo_a_drive)."""
+    return subir_archivo_a_drive(archivo, tipo, "application/pdf")
+
+
+def subir_zip_a_drive(
+    archivo,
+    tipo,
+):
+    """Sube un paquete .zip (documento + adjuntos) a Google Drive."""
+    return subir_archivo_a_drive(archivo, tipo, "application/zip")
+
+
+def subir_archivo_a_drive(
+    archivo,
+    tipo,
+    mimetype,
+):
     """
-    Sube un PDF a Google Drive.
+    Sube un archivo (PDF o ZIP) a Google Drive.
 
     ENTRADA:
         SGDEA-PRUEBAS/RADICADOS
@@ -491,6 +509,7 @@ def subir_pdf_a_drive(
         servicio,
         archivo.name,
         carpeta_id,
+        mimetype,
     )
 
     # ======================================================
@@ -545,7 +564,7 @@ def subir_pdf_a_drive(
 
     media = MediaFileUpload(
         str(archivo),
-        mimetype="application/pdf",
+        mimetype=mimetype,
         resumable=True,
     )
 

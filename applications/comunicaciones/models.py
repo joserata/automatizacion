@@ -1,3 +1,4 @@
+import re
 from django.db import models
 from django.contrib.auth.models import User
 from datetime import datetime, timedelta
@@ -39,8 +40,48 @@ class Responsable(models.Model):
 
     def __str__(self):
         return f"{self.nombre} - {self.dependencia}"
-    
-    
+
+
+class Area(models.Model):
+    """Área o dependencia (Redes, Web, Seguridad…) a la que se puede delegar.
+
+    Una comunicación delegada a un área la ven y la atienden todos sus
+    miembros activos.
+    """
+
+    nombre = models.CharField(max_length=100, unique=True)
+    descripcion = models.CharField(max_length=250, blank=True)
+    miembros = models.ManyToManyField(
+        Responsable,
+        related_name="areas",
+        blank=True,
+        help_text="Responsables que atienden lo que se delega a esta área.",
+    )
+    activa = models.BooleanField(default=True)
+
+    class Meta:
+        verbose_name = "Área"
+        verbose_name_plural = "Áreas"
+        ordering = ["nombre"]
+
+    def __str__(self):
+        return self.nombre
+
+    def miembros_activos(self):
+        return [m for m in self.miembros.all() if m.activo]
+
+
+
+COINCIDENCIA = (
+    ("EXACTA", "Palabra exacta"),
+    ("INICIO", "Inicio de palabra"),
+)
+COINCIDENCIA_AYUDA = (
+    "Palabra exacta: \"soporte\" encuentra \"soporte\" pero no \"soportes\". "
+    "Inicio de palabra: \"red\" encuentra \"red\" y \"redes\", pero también \"redacción\"."
+)
+
+
 class Regla(models.Model):
     palabra = models.CharField(max_length=100, unique=True)
     responsable = models.ForeignKey(
@@ -48,11 +89,18 @@ class Regla(models.Model):
         on_delete=models.CASCADE
     )
     activa = models.BooleanField(default=True)
+    coincidencia = models.CharField(
+        max_length=6, choices=COINCIDENCIA, default="EXACTA", help_text=COINCIDENCIA_AYUDA,
+    )
+    prioridad = models.PositiveSmallIntegerField(
+        default=100,
+        help_text="Si un correo coincide con varias reglas, se delega según la de menor número.",
+    )
 
     class Meta:
         verbose_name = "Regla"
         verbose_name_plural = "Reglas"
-        ordering = ["palabra"]
+        ordering = ["prioridad", "palabra"]
 
     def __str__(self):
         return self.palabra
@@ -61,6 +109,9 @@ class Regla(models.Model):
 class FiltroDelegacion(models.Model):
     palabra = models.CharField(max_length=100, unique=True)
     activo = models.BooleanField(default=True)
+    coincidencia = models.CharField(
+        max_length=6, choices=COINCIDENCIA, default="EXACTA", help_text=COINCIDENCIA_AYUDA,
+    )
 
     class Meta:
         verbose_name = "Filtro de delegación"
@@ -76,10 +127,23 @@ class ReglaAlerta(models.Model):
 
     nombre = models.CharField(max_length=150, unique=True)
     palabras_clave = models.TextField(
-        help_text="Separe las expresiones que deben coincidir en el asunto con comas."
+        help_text="Separe con comas las expresiones que deben coincidir en el asunto (o en el cuerpo)."
+    )
+    buscar_en_cuerpo = models.BooleanField(
+        default=True,
+        verbose_name="Buscar también en el cuerpo",
+        help_text="Además del asunto, revisa el texto del correo (sin el historial citado ni la firma).",
+    )
+    TIPO_DIAS = (
+        ("HABILES", "Días hábiles"),
+        ("CALENDARIO", "Días calendario"),
     )
     plazo_dias = models.PositiveIntegerField(
-        help_text="Plazo en días calendario contado desde la recepción."
+        help_text="Plazo contado desde el día siguiente a la recepción."
+    )
+    tipo_dias = models.CharField(
+        max_length=10, choices=TIPO_DIAS, default="HABILES",
+        help_text="Hábiles: de lunes a viernes sin festivos de Colombia (términos legales, Ley 1755).",
     )
     dias_alerta = models.PositiveIntegerField(
         default=3,
@@ -122,6 +186,8 @@ class Alerta(models.Model):
     fecha_vencimiento = models.DateField(db_index=True)
     estado = models.CharField(max_length=10, choices=ESTADO, default="ACTIVA", db_index=True)
     observaciones = models.TextField(blank=True)
+    # Cuándo se atendió (respuesta firmada): sirve para medir el cumplimiento.
+    fecha_atencion = models.DateTimeField(null=True, blank=True)
     fecha_creacion = models.DateTimeField(auto_now_add=True)
     fecha_actualizacion = models.DateTimeField(auto_now=True)
 
@@ -140,7 +206,19 @@ class Alerta(models.Model):
 
     @property
     def dias_restantes(self):
-        return (self.fecha_vencimiento - timezone.localdate()).days
+        """Días que faltan para el vencimiento, en la misma unidad de la regla."""
+        hoy = timezone.localdate()
+        if self.regla.tipo_dias == "HABILES":
+            from .festivos import dias_habiles_entre
+
+            return dias_habiles_entre(hoy, self.fecha_vencimiento)
+        return (self.fecha_vencimiento - hoy).days
+
+    @property
+    def atendida_a_tiempo(self):
+        if self.estado != "ATENDIDA" or not self.fecha_atencion:
+            return None
+        return timezone.localdate(self.fecha_atencion) <= self.fecha_vencimiento
 
     @property
     def color_semaforo(self):
@@ -224,6 +302,16 @@ class Comunicacion(models.Model):
         on_delete=models.SET_NULL,
         null=True,
         blank=True
+    )
+
+    # Área principal a cargo (además de, o en lugar de, una persona). Las
+    # personas y áreas adicionales están en las asignaciones activas.
+    area = models.ForeignKey(
+        Area,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="comunicaciones",
     )
 
     estado = models.CharField(
@@ -328,6 +416,59 @@ class Comunicacion(models.Model):
     null=True,
     verbose_name="Fecha subida a Drive"
 )
+    # Paquete .zip con el PDF del radicado y los adjuntos del correo (solo si
+    # el correo trae adjuntos).
+    paquete_zip = models.FileField(
+        upload_to="paquetes/radicados/%Y/%m/",
+        blank=True,
+        null=True,
+        verbose_name="Paquete ZIP (radicado + adjuntos)",
+    )
+    paquete_drive_url = models.URLField(
+        max_length=300,
+        blank=True,
+        verbose_name="URL del paquete ZIP en Drive",
+    )
+
+    # ------------------------------------------------------
+    # Seguridad (análisis de phishing / adjuntos maliciosos)
+    # ------------------------------------------------------
+    NIVEL_SEGURIDAD = (
+        ("", "Sin analizar"),
+        ("SEGURO", "Seguro"),
+        ("SOSPECHOSO", "Sospechoso"),
+        ("PELIGROSO", "Peligroso"),
+    )
+    ESTADO_SEGURIDAD = (
+        ("", "Sin revisión"),
+        ("CUARENTENA", "En cuarentena"),
+        ("LIBERADO", "Liberado por Administrador"),
+        ("AMENAZA", "Amenaza confirmada"),
+    )
+    # Estados en los que la comunicación queda bloqueada: no se delega, no se
+    # empaquetan ni se entregan sus adjuntos.
+    ESTADOS_BLOQUEADOS = ("CUARENTENA", "AMENAZA")
+
+    seguridad_nivel = models.CharField(
+        max_length=12, choices=NIVEL_SEGURIDAD, blank=True, default="", db_index=True,
+        verbose_name="Nivel de riesgo",
+    )
+    seguridad_puntaje = models.PositiveSmallIntegerField(default=0, verbose_name="Puntaje de riesgo")
+    seguridad_senales = models.JSONField(default=list, blank=True, verbose_name="Señales detectadas")
+    seguridad_estado = models.CharField(
+        max_length=12, choices=ESTADO_SEGURIDAD, blank=True, default="", db_index=True,
+        verbose_name="Revisión de seguridad",
+    )
+    seguridad_revisado_por = models.ForeignKey(
+        User, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name="revisiones_seguridad",
+    )
+    seguridad_fecha_revision = models.DateTimeField(null=True, blank=True)
+    seguridad_observacion = models.TextField(blank=True)
+
+    # Filtro de delegación que impidió la delegación automática (vacío si ninguno).
+    filtro_aplicado = models.CharField(max_length=100, blank=True, default="")
+
     class Meta:
         verbose_name = "Comunicación"
         verbose_name_plural = "Comunicaciones"
@@ -336,11 +477,53 @@ class Comunicacion(models.Model):
     def __str__(self):
         return f"{self.asunto}"
 
+    # ------------------------------------------------------
+    # A quién está delegada (personas y áreas)
+    # ------------------------------------------------------
+
+    @property
+    def tiene_delegacion(self):
+        return bool(self.responsable_id or self.area_id)
+
+    @property
+    def bloqueada_por_seguridad(self):
+        return self.seguridad_estado in self.ESTADOS_BLOQUEADOS
+
+    @property
+    def requiere_revision_seguridad(self):
+        """Sospechosa o en cuarentena y aún sin decisión del Administrador."""
+        return self.seguridad_estado == "CUARENTENA" or (
+            self.seguridad_nivel == "SOSPECHOSO" and not self.seguridad_estado
+        )
+
+    def delegados(self):
+        """(personas, areas) a cargo: el principal y las asignaciones activas.
+
+        Usa self.asignaciones.all() para aprovechar prefetch_related.
+        """
+        personas, areas = [], []
+        if self.responsable_id:
+            personas.append(self.responsable)
+        if self.area_id:
+            areas.append(self.area)
+        for asignacion in self.asignaciones.all():
+            if not asignacion.activa:
+                continue
+            if asignacion.responsable_id and all(p.id != asignacion.responsable_id for p in personas):
+                personas.append(asignacion.responsable)
+            if asignacion.area_id and all(a.id != asignacion.area_id for a in areas):
+                areas.append(asignacion.area)
+        return personas, areas
+
+    def delegado_a_texto(self):
+        personas, areas = self.delegados()
+        return ", ".join([p.nombre for p in personas] + [f"Área {a.nombre}" for a in areas])
+
     def estado_logico_display(self):
         historial = self.historial_set.order_by("-fecha").first()
         if historial and historial.accion == "Remitido a Transaccion":
             return "Remitido a Transacción"
-        if self.responsable_id and self.estado == "DELEGADO":
+        if self.tiene_delegacion and self.estado == "DELEGADO":
             return "Delegado a responsable"
         return self.get_estado_display()
 
@@ -355,7 +538,7 @@ class Adjunto(models.Model):
     nombre = models.CharField(max_length=250)
 
     archivo = models.FileField(
-        upload_to="adjuntos/"
+        upload_to="adjuntos/%Y/%m/"
     )
 
     tamano = models.PositiveIntegerField()
@@ -565,6 +748,20 @@ class Consecutivo(models.Model):
     )
     fecha_firma = models.DateTimeField(null=True, blank=True)
 
+    # Paquete .zip con el PDF firmado y los anexos del consecutivo (solo si
+    # el consecutivo lleva anexos).
+    paquete_zip = models.FileField(
+        upload_to="paquetes/consecutivos/%Y/%m/",
+        blank=True,
+        null=True,
+        verbose_name="Paquete ZIP (consecutivo + anexos)",
+    )
+    paquete_drive_url = models.URLField(
+        max_length=300,
+        blank=True,
+        verbose_name="URL del paquete ZIP en Drive",
+    )
+
     class Meta:
 
         verbose_name = "Consecutivo"
@@ -579,7 +776,34 @@ class Consecutivo(models.Model):
     def __str__(self):
 
         return self.consecutivo
-    
+
+
+class AdjuntoConsecutivo(models.Model):
+    """Anexo que acompaña a un consecutivo (se envía y se empaqueta con él)."""
+
+    consecutivo = models.ForeignKey(
+        Consecutivo,
+        on_delete=models.CASCADE,
+        related_name="adjuntos",
+    )
+    nombre = models.CharField(max_length=250)
+    archivo = models.FileField(upload_to="adjuntos_consecutivos/%Y/%m/")
+    tamano = models.PositiveIntegerField(default=0)
+    tipo = models.CharField(max_length=100, blank=True)
+    usuario = models.ForeignKey(
+        User, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name="adjuntos_consecutivos",
+    )
+    fecha = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name = "Anexo de consecutivo"
+        verbose_name_plural = "Anexos de consecutivos"
+        ordering = ["id"]
+
+    def __str__(self):
+        return self.nombre
+
 class Asignacion(models.Model):
 
     comunicacion = models.ForeignKey(
@@ -588,10 +812,21 @@ class Asignacion(models.Model):
         related_name="asignaciones"
     )
 
+    # Una asignación es a una persona o a un área.
     responsable = models.ForeignKey(
         Responsable,
         on_delete=models.CASCADE,
-        related_name="asignaciones"
+        related_name="asignaciones",
+        null=True,
+        blank=True,
+    )
+
+    area = models.ForeignKey(
+        Area,
+        on_delete=models.PROTECT,
+        related_name="asignaciones",
+        null=True,
+        blank=True,
     )
 
     usuario_asignador = models.ForeignKey(
@@ -617,7 +852,60 @@ class Asignacion(models.Model):
         ordering = ["-fecha"]
 
     def __str__(self):
-        return (
-            f"{self.comunicacion} - "
-            f"{self.responsable}"
-        )
+        destino = self.responsable or (f"Área {self.area}" if self.area else "—")
+        return f"{self.comunicacion} - {destino}"
+
+
+class ConfiguracionSeguridad(models.Model):
+    """Parámetros del análisis de seguridad, editables en la pantalla Seguridad.
+
+    Hay una sola fila (pk=1). Si no existe, se usan los valores de settings.
+    Los cambios aplican a los correos que lleguen después; los ya analizados
+    conservan su resultado.
+    """
+
+    dominios_confianza = models.TextField(
+        blank=True,
+        verbose_name="Dominios de confianza",
+        help_text="Uno por línea (o separados por coma). Incluye sus subdominios. "
+                  "Son los dominios propios: se vigila que nadie los imite.",
+    )
+    bloqueados = models.TextField(
+        blank=True,
+        verbose_name="Dominios o correos bloqueados",
+        help_text="Uno por línea. Un correo de estos remitentes queda en cuarentena. "
+                  "Ejemplos: estafa.com o persona@gmail.com.",
+    )
+    palabras_sospechosas = models.TextField(
+        blank=True,
+        verbose_name="Palabras o frases sospechosas",
+        help_text="Una por línea. Se suman a las frases de suplantación que ya trae el sistema "
+                  "(+10 puntos cada una, máximo +30).",
+    )
+    umbral_sospechoso = models.PositiveSmallIntegerField(
+        default=30, verbose_name="Puntaje para «sospechoso»",
+        help_text="Desde este puntaje el correo se marca para revisión.",
+    )
+    umbral_peligroso = models.PositiveSmallIntegerField(
+        default=60, verbose_name="Puntaje para «peligroso»",
+        help_text="Desde este puntaje el correo queda en cuarentena.",
+    )
+    actualizado_por = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True)
+    fecha_actualizacion = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "Configuración de seguridad"
+        verbose_name_plural = "Configuración de seguridad"
+
+    def __str__(self):
+        return "Configuración de seguridad"
+
+    @staticmethod
+    def lista(valor):
+        """Texto con un elemento por línea o separado por comas -> lista sin vacíos ni repetidos."""
+        vistos = []
+        for parte in re.split(r"[\n,;]+", valor or ""):
+            parte = parte.strip().lower()
+            if parte and parte not in vistos:
+                vistos.append(parte)
+        return vistos

@@ -44,6 +44,8 @@ class AlertasAutomaticasTest(TestCase):
 
     def test_plazo_se_cuenta_en_hora_de_colombia(self):
         from datetime import date, datetime, timezone as tz
+        self.regla.tipo_dias = "CALENDARIO"
+        self.regla.save()
         # 1 de diciembre, 10:00 p. m. en Bogotá = 2 de diciembre 03:00 UTC.
         recibido = datetime(2026, 12, 2, 3, 0, tzinfo=tz.utc)
         with patch("django.utils.timezone.now", return_value=recibido):

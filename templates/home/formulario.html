@@ -8,11 +8,12 @@
       {% csrf_token %}
       {% for field in form %}
         <div class="mb-3">
-          {% if field.field.widget.input_type == 'checkbox' %}
+          {% if field.field.widget.input_type == 'checkbox' and not field.field.widget.allow_multiple_selected %}
             <div class="form-check">{{ field }} <label class="form-check-label" for="{{ field.id_for_label }}">{{ field.label }}</label></div>
           {% else %}
             <label class="form-label" for="{{ field.id_for_label }}">{{ field.label }}</label>{{ field }}
           {% endif %}
+          {% if field.help_text %}<div class="form-text">{{ field.help_text }}</div>{% endif %}
           {% for error in field.errors %}<div class="text-danger small">{{ error }}</div>{% endfor %}
         </div>
       {% endfor %}

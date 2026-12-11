@@ -1018,3 +1018,96 @@ class DashboardYMenuPorRolTest(TestCase):
         for u, esperado in ((self.consultor, 403), (self.operador, 403), (self.admin, 200)):
             self.client.force_login(u)
             self.assertEqual(self.client.get(reverse("home:reglas")).status_code, esperado, u.username)
+
+
+class AvisosEscritorioPorRolTest(TestCase):
+    def setUp(self):
+        g = {n: Group.objects.create(name=n) for n in ("Administrador", "Consultor", "Operador", "Transaccion")}
+        def usuario(nombre, grupo):
+            u = User.objects.create_user(nombre, f"{nombre}@unal.edu.co", "x")
+            u.groups.add(g[grupo])
+            return u
+        self.admin = usuario("adm_e", "Administrador")
+        self.consultor = usuario("cons_e", "Consultor")
+        self.operador = usuario("oper_e", "Operador")
+        self.transaccion = usuario("tran_e", "Transaccion")
+        self.r_op = Responsable.objects.create(nombre="Oper", correo="oper_e@unal.edu.co", dependencia="D")
+        self.r_otro = Responsable.objects.create(nombre="Otro", correo="otro@unal.edu.co", dependencia="D")
+        self.asignada = Comunicacion.objects.create(
+            tipo="ENTRADA", fecha=timezone.now(), remitente="x@t.com", asunto="Para el operador",
+            mensaje="m", radicado="RAD-T-301", estado="DELEGADO", responsable=self.r_op)
+        self.libre = Comunicacion.objects.create(
+            tipo="ENTRADA", fecha=timezone.now(), remitente="y@t.com", asunto="Sin dueño",
+            mensaje="m", radicado="RAD-T-302", estado="RADICADO", remitido_transaccion=True)
+        base = dict(fecha=timezone.localdate(), dirigido_a="D", funcionario_responsable="F",
+                    tipo_archivo="T", ubicacion="U")
+        self.borrador = Consecutivo.objects.create(consecutivo="N.1.014-0750-99", asunto="Para firmar",
+                                                   estado_flujo="BORRADOR", usuario=self.operador, **base)
+
+    def _estado(self, usuario):
+        self.client.force_login(usuario)
+        return self.client.get(reverse("home:avisos_estado")).json()
+
+    def _claves(self, usuario):
+        return {e["clave"].rsplit(":", 1)[0] if e["clave"].startswith(("firmar", "observaciones")) else e["clave"]
+                for e in self._estado(usuario)["eventos"]}
+
+    def test_operador_recibe_sus_radicados_asignados(self):
+        claves = self._claves(self.operador)
+        self.assertIn(f"asignado:{self.asignada.id}:{self.r_op.id}", claves)
+        self.assertNotIn(f"sin_asignar:{self.libre.id}", claves)
+
+    def test_reasignacion_vuelve_a_avisar(self):
+        antes = self._claves(self.operador)
+        self.asignada.responsable = self.r_otro
+        self.asignada.save()
+        Asignacion.objects.create(comunicacion=self.asignada, responsable=self.r_op, activa=True)
+        despues = self._claves(self.operador)
+        self.assertNotEqual(antes, despues)
+
+    def test_consultor_recibe_correos_radicados_y_por_firmar(self):
+        claves = self._claves(self.consultor)
+        self.assertIn(f"radicado:{self.asignada.id}", claves)
+        self.assertIn(f"radicado:{self.libre.id}", claves)
+        self.assertIn(f"firmar:{self.borrador.id}", claves)
+
+    def test_administrador_recibe_sin_asignar(self):
+        datos = self._estado(self.admin)
+        self.assertIn(f"sin_asignar:{self.libre.id}", {e["clave"] for e in datos["eventos"]})
+        self.assertTrue(any("sin asignar" in a["texto"] for a in datos["avisos"]))
+
+    def test_transaccion_recibe_remitidos(self):
+        datos = self._estado(self.transaccion)
+        self.assertEqual({e["clave"] for e in datos["eventos"]}, {f"remitido:{self.libre.id}"})
+        self.assertEqual(datos["total"], 1)
+
+    def test_correccion_vuelve_a_avisar_al_firmante(self):
+        primera = {e["clave"] for e in self._estado(self.consultor)["eventos"]}
+        Consecutivo.objects.filter(pk=self.borrador.pk).update(
+            fecha_actualizacion=timezone.now() + timezone.timedelta(minutes=5))
+        segunda = {e["clave"] for e in self._estado(self.consultor)["eventos"]}
+        self.assertNotEqual(primera, segunda)
+
+    def test_elaborador_recibe_observaciones_y_firma(self):
+        self.borrador.estado_flujo = "EN_TRAMITE"
+        self.borrador.save()
+        self.assertIn(f"observaciones:{self.borrador.id}", self._claves(self.operador))
+        self.borrador.estado_flujo = "AUTORIZADO"
+        self.borrador.firmado_por = self.consultor
+        self.borrador.fecha_firma = timezone.now()
+        self.borrador.save()
+        self.assertIn(f"firmado:{self.borrador.id}", self._claves(self.operador))
+
+    def test_plazo_vencido_avisa_al_consultor(self):
+        from applications.comunicaciones.models import Alerta, ReglaAlerta
+        regla = ReglaAlerta.objects.create(nombre="Prueba plazo", palabras_clave="zzz", plazo_dias=1)
+        alerta = Alerta.objects.create(comunicacion=self.libre, regla=regla,
+                                       fecha_vencimiento=timezone.localdate())
+        self.assertIn(f"plazo:{alerta.id}:rojo", self._claves(self.consultor))
+
+    def test_pagina_carga_el_script_de_escritorio(self):
+        self.client.force_login(self.operador)
+        r = self.client.get(reverse("home:salida"))
+        self.assertContains(r, 'id="avisosConfig"')
+        self.assertContains(r, "js/avisos_escritorio.js")
+        self.assertContains(r, 'id="btnActivarAvisos"')

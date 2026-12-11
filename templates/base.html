@@ -120,6 +120,48 @@
         }
         .avisos-item:hover { background: #f1f5ee; color: inherit; }
         .avisos-vacio { color: #6c757d; }
+        .aviso-contador[hidden] { display: none; }
+        .avisos-pie { border-top: 1px solid #eef0f2; margin-top: .35rem; padding: .6rem 1rem .2rem; }
+        .avisos-pie .btn { display: inline-flex; align-items: center; justify-content: center; gap: .35rem; }
+
+        /* Banda para activar las notificaciones de escritorio */
+        .banda-avisos {
+            display: flex; align-items: center; gap: .75rem;
+            margin-bottom: 1rem; padding: .7rem 1rem;
+            border-radius: .75rem;
+            background: #eef6e9; border: 1px solid #c7dfb7; color: #2f4a1f;
+            font-size: .92rem;
+        }
+        .banda-avisos[hidden] { display: none; }
+
+        /* Tarjetas de aviso, esquina inferior derecha (estilo Outlook) */
+        /* Arriba a la derecha: abajo están el botón de accesibilidad del kit
+           UNAL y el botón flotante de delegar de la bandeja. */
+        #avisosToasts {
+            position: fixed; right: 20px; top: 96px; z-index: 2000;
+            display: flex; flex-direction: column; gap: .6rem;
+            width: min(360px, calc(100vw - 32px));
+        }
+        .aviso-toast {
+            display: flex; align-items: flex-start; gap: .75rem;
+            padding: .85rem 1rem;
+            background: #fff; color: #212529;
+            border-left: 5px solid #4b6a2d;
+            border-radius: .6rem;
+            box-shadow: 0 10px 30px rgba(0, 0, 0, .22);
+            cursor: pointer;
+            animation: aviso-entra .25s ease-out;
+        }
+        .aviso-toast.saliendo { opacity: 0; transform: translateX(30px); transition: all .25s; }
+        .aviso-toast-icono { color: #4b6a2d; font-size: 1.6rem; }
+        .aviso-toast-cuerpo { display: flex; flex-direction: column; gap: .15rem; flex: 1; min-width: 0; font-size: .88rem; }
+        .aviso-toast-cuerpo strong { font-size: .95rem; }
+        .aviso-toast-cuerpo span { color: #495057; overflow-wrap: anywhere; }
+        .aviso-toast-cerrar {
+            border: 0; background: transparent; font-size: 1.3rem; line-height: 1;
+            color: #6c757d; padding: 0 .2rem;
+        }
+        @keyframes aviso-entra { from { opacity: 0; transform: translateX(40px); } to { opacity: 1; transform: none; } }
     </style>
 
     {% block extra_css %}
@@ -244,12 +286,11 @@
                                aria-label="Notificaciones{% if avisos_total %}: {{ avisos_total }} pendientes{% endif %}">
                                 <span class="material-symbols-outlined" translate='no'>notifications</span>
                                 Notificaciones
-                                {% if avisos_total %}
-                                    <span class="aviso-contador">{{ avisos_total }}</span>
-                                {% endif %}
+                                <span class="aviso-contador" id="avisosContador" {% if not avisos_total %}hidden{% endif %}>{{ avisos_total|default:0 }}</span>
                             </a>
                             <div class="dropdown-menu dropdown-menu-end avisos-menu" aria-labelledby="menuAvisos">
                                 <div class="avisos-titulo">Pendientes</div>
+                                <div id="avisosLista">
                                 {% for aviso in avisos_usuario %}
                                     <a class="avisos-item" href="{{ aviso.url }}">
                                         <span class="material-symbols-outlined" translate="no">{{ aviso.icono }}</span>
@@ -261,6 +302,18 @@
                                         No tiene trámites pendientes.
                                     </div>
                                 {% endfor %}
+                                </div>
+                                <div class="avisos-pie">
+                                    <button type="button" class="btn btn-sm btn-outline-success w-100" id="btnActivarAvisos" hidden>
+                                        <span class="material-symbols-outlined" translate="no">notifications_active</span>
+                                        Activar notificaciones de escritorio
+                                    </button>
+                                    <button type="button" class="btn btn-sm btn-light border w-100 mt-2" id="btnProbarAvisos">
+                                        <span class="material-symbols-outlined" translate="no">notifications</span>
+                                        Probar notificación
+                                    </button>
+                                    <small class="text-muted d-block mt-2" id="estadoAvisos"></small>
+                                </div>
                             </div>
                         </li>
                         <li class="nav-item">
@@ -450,6 +503,14 @@
 
     <div class="items">
 
+        <!-- SEGURIDAD -->
+        <a href="{% url 'home:seguridad' %}" class="item-link">
+            <div class="item">
+                <span class="material-symbols-outlined icon" translate="no">shield</span>
+                <div class="text">Seguridad</div>
+            </div>
+        </a>
+
         <!-- REGLAS -->
         <a href="{% url 'home:reglas' %}" class="item-link">
 
@@ -524,6 +585,15 @@
                 </div>
 
             </div>
+                {% if request.user.is_authenticated %}
+                <div class="banda-avisos" id="bandaAvisos" hidden>
+                    <span class="material-symbols-outlined" translate="no">notifications_active</span>
+                    <span class="flex-grow-1" id="bandaAvisosTexto"></span>
+                    <button type="button" class="btn btn-sm btn-success" id="bandaAvisosBoton" hidden>Activar notificaciones</button>
+                    <button type="button" class="btn-close" id="bandaAvisosCerrar" aria-label="Cerrar"></button>
+                </div>
+                {% endif %}
+
                 {% if messages %}
 
                     {% for message in messages %}
@@ -638,6 +708,17 @@
             actualizar();
         })();
     </script>
+
+    {% if request.user.is_authenticated %}
+    <!-- Notificaciones de escritorio y campana en vivo -->
+    <div id="avisosConfig" hidden
+         data-url="{% url 'home:avisos_estado' %}"
+         data-inicio="{% url 'home:dashboard' %}"
+         data-usuario="{{ request.user.pk }}"
+         data-sw="{% static 'js/avisos_sw.js' %}"
+         data-icono="https://gestionapp.medellin.unal.edu.co/cdn/assets/favicon.ico"></div>
+    <script src="{% static 'js/avisos_escritorio.js' %}"></script>
+    {% endif %}
 
     {% block extra_js %}
     {% endblock %}

@@ -15,6 +15,7 @@ FUNCIONES PRINCIPALES
 
 import base64
 import threading
+import time
 from contextlib import contextmanager
 import re
 import unicodedata
@@ -191,6 +192,62 @@ def _servicio_gmail():
 # cuando Gmail lo devuelve en "Enviados" (ver _es_aviso_delegacion).
 MARCA_AVISO_DELEGACION = "Se le ha delegado una comunicación para su atención."
 
+# Tope para adjuntar los archivos del correo original al aviso de delegación.
+# Gmail admite 25 MB por mensaje contando la codificación base64 (+33 %);
+# por encima de esto solo va el enlace al paquete en Drive.
+TAMANO_MAXIMO_ADJUNTOS_DELEGACION = 18 * 1024 * 1024
+
+
+def _adjuntos_para_delegacion(comunicacion):
+    """(lista de (nombre, tipo, bytes), nombres) si caben en el correo; si no, ([], nombres)."""
+    from .paquetes import tipo_mime
+
+    adjuntos = [a for a in comunicacion.adjuntos.all() if a.archivo]
+    nombres = [a.nombre for a in adjuntos]
+    if not adjuntos or sum(a.tamano or 0 for a in adjuntos) > TAMANO_MAXIMO_ADJUNTOS_DELEGACION:
+        return [], nombres
+
+    archivos = []
+    for adjunto in adjuntos:
+        try:
+            with adjunto.archivo.open("rb") as origen:
+                contenido = origen.read()
+        except Exception as error:
+            print("NO SE PUDO LEER EL ADJUNTO", adjunto.nombre, error)
+            continue
+        archivos.append((adjunto.nombre, adjunto.tipo or tipo_mime(adjunto.nombre), contenido))
+    if sum(len(c) for _, _, c in archivos) > TAMANO_MAXIMO_ADJUNTOS_DELEGACION:
+        return [], nombres
+    return archivos, nombres
+
+
+def _texto_adjuntos_delegacion(comunicacion, archivos, nombres):
+    """Bloque del cuerpo del aviso con los adjuntos y los enlaces de Drive."""
+    lineas = []
+    if nombres:
+        lineas += [
+            "------------------------------------------------------------",
+            f"ADJUNTOS DEL CORREO ORIGINAL ({len(nombres)})",
+            "------------------------------------------------------------",
+            "",
+        ]
+        lineas += [f"- {nombre}" for nombre in nombres]
+        lineas.append("")
+        if len(archivos) == len(nombres):
+            lineas.append("Van adjuntos a este correo.")
+        elif archivos:
+            lineas.append("Algunos no se pudieron adjuntar; descárguelos del paquete en Drive.")
+        else:
+            lineas.append("Por su tamaño no se adjuntan a este correo; descárguelos del paquete en Drive.")
+        lineas.append("")
+    if comunicacion.paquete_drive_url:
+        lineas.append(f"Paquete .zip (radicado + adjuntos): {comunicacion.paquete_drive_url}")
+    if comunicacion.drive_url:
+        lineas.append(f"PDF del radicado: {comunicacion.drive_url}")
+    if nombres and not comunicacion.paquete_drive_url:
+        lineas.append("El paquete en Drive aún no está disponible; también puede consultarlo en el sistema.")
+    return "\n".join(lineas).strip()
+
 
 def _enviar_delegacion_gmail(servicio, comunicacion, responsable):
     """
@@ -201,6 +258,10 @@ def _enviar_delegacion_gmail(servicio, comunicacion, responsable):
 
     if not responsable or not responsable.correo:
         print("NO SE PUEDE ENVIAR DELEGACION: responsable sin correo.")
+        return False
+
+    if comunicacion.bloqueada_por_seguridad:
+        print("NO SE ENVIA DELEGACION: correo bloqueado por seguridad.")
         return False
 
     # ==========================================================
@@ -225,8 +286,28 @@ def _enviar_delegacion_gmail(servicio, comunicacion, responsable):
         f"{comunicacion.asunto or 'Comunicación delegada'}"
     )[:500]
 
+    archivos, nombres_adjuntos = _adjuntos_para_delegacion(comunicacion)
+    # Sospechoso y sin revisar: no se reenvían los archivos y se advierte.
+    sospechoso = comunicacion.requiere_revision_seguridad
+    if sospechoso:
+        archivos = []
+    bloque_adjuntos = _texto_adjuntos_delegacion(comunicacion, archivos, nombres_adjuntos)
+    bloque_adjuntos = f"\n\n{bloque_adjuntos}\n" if bloque_adjuntos else "\n"
+    advertencia = ""
+    if sospechoso:
+        from .seguridad import senales_visibles
+
+        motivos = "\n".join(f"- {s['detalle']}" for s in senales_visibles(comunicacion) if s["peso"] > 0)
+        advertencia = (
+            "\n\n*** ADVERTENCIA DE SEGURIDAD ***\n"
+            "El sistema marcó este correo como SOSPECHOSO. No abra enlaces ni adjuntos ni entregue "
+            "datos o contraseñas hasta confirmar con el remitente por otro medio. Por precaución "
+            "los adjuntos no se reenvían en este aviso.\n"
+            f"{motivos}\n"
+        )
+
     cuerpo = f"""
-{MARCA_AVISO_DELEGACION}
+{MARCA_AVISO_DELEGACION}{advertencia}
 
 RADICADO: {comunicacion.radicado or 'Pendiente'}
 FECHA: {timezone.localtime(comunicacion.fecha).strftime('%Y-%m-%d %H:%M')}
@@ -239,7 +320,7 @@ MENSAJE ORIGINAL
 ------------------------------------------------------------
 
 {comunicacion.mensaje or '(Sin contenido)'}
-
+{bloque_adjuntos}
 ------------------------------------------------------------
 Este mensaje fue enviado automáticamente por el sistema de gestión.
 """.strip()
@@ -248,6 +329,16 @@ Este mensaje fue enviado automáticamente por el sistema de gestión.
     mensaje["To"] = responsable.correo
     mensaje["Subject"] = asunto
     mensaje.set_content(cuerpo)
+    for nombre, tipo, contenido in archivos:
+        principal, _, secundario = tipo.partition("/")
+        if principal in ("multipart", "message"):
+            principal, secundario = "application", "octet-stream"
+        mensaje.add_attachment(
+            contenido,
+            maintype=principal or "application",
+            subtype=secundario or "octet-stream",
+            filename=nombre,
+        )
 
     raw = base64.urlsafe_b64encode(
         mensaje.as_bytes()
@@ -271,6 +362,7 @@ Este mensaje fue enviado automáticamente por el sistema de gestión.
             descripcion=(
                 f"Enviado a: {responsable.nombre} "
                 f"<{responsable.correo}> | "
+                f"Adjuntos: {len(archivos)} de {len(nombres_adjuntos)} | "
                 f"Gmail ID: {resultado.get('id', 'N/A')}"
             ),
         )
@@ -342,6 +434,107 @@ def _cabecera(headers, nombre):
 # CUERPO DEL MENSAJE
 # ==========================================================
 
+def _partes_adjuntas(payload):
+    """Adjuntos reales del correo, en el orden en que vienen.
+
+    Devuelve [{nombre, tipo, attachment_id, data}]. Se omiten las imágenes
+    incrustadas en el cuerpo (logos de la firma, etc.), que llegan con
+    Content-ID y no son anexos del remitente.
+    """
+    adjuntos = []
+    pendientes = [payload]
+    while pendientes:
+        parte = pendientes.pop(0)
+        pendientes.extend(parte.get("parts", []))
+        nombre = parte.get("filename")
+        if not nombre:
+            continue
+        cabeceras = {
+            h.get("name", "").lower(): h.get("value", "")
+            for h in parte.get("headers", [])
+        }
+        disposicion = cabeceras.get("content-disposition", "").strip().lower()
+        mime = parte.get("mimeType", "") or ""
+        if (
+            "content-id" in cabeceras
+            and mime.startswith("image/")
+            and not disposicion.startswith("attachment")
+        ):
+            continue
+        cuerpo = parte.get("body", {})
+        adjuntos.append({
+            "nombre": _cabecera([{"name": "x", "value": nombre}], "x") or nombre,
+            "tipo": mime or "application/octet-stream",
+            "attachment_id": cuerpo.get("attachmentId", ""),
+            "data": cuerpo.get("data", ""),
+        })
+    return adjuntos
+
+
+def descargar_adjuntos(servicio, comunicacion, payload=None):
+    """Descarga a Adjunto los archivos adjuntos del correo en Gmail.
+
+    Es idempotente: solo baja los que faltan (si una descarga falló, se
+    reintenta en la siguiente sincronización). Devuelve cuántos guardó.
+    """
+    from django.core.files.base import ContentFile
+
+    from .models import Adjunto
+    from .paquetes import nombre_seguro
+
+    if not comunicacion.gmail_id:
+        return 0
+
+    if payload is None:
+        payload = (
+            servicio.users().messages()
+            .get(userId="me", id=comunicacion.gmail_id, format="full")
+            .execute()
+            .get("payload", {})
+        )
+
+    partes = _partes_adjuntas(payload)
+    if comunicacion.tiene_adjuntos != bool(partes):
+        comunicacion.tiene_adjuntos = bool(partes)
+        comunicacion.save(update_fields=["tiene_adjuntos"])
+
+    ya_descargados = comunicacion.adjuntos.count()
+    guardados = []
+    for parte in partes[ya_descargados:]:
+        try:
+            data = parte["data"]
+            if not data and parte["attachment_id"]:
+                data = (
+                    servicio.users().messages().attachments()
+                    .get(userId="me", messageId=comunicacion.gmail_id, id=parte["attachment_id"])
+                    .execute()
+                    .get("data", "")
+                )
+            contenido = base64.urlsafe_b64decode(data + "=" * (-len(data) % 4))
+            nombre = nombre_seguro(parte["nombre"], "adjunto")
+            adjunto = Adjunto(
+                comunicacion=comunicacion,
+                nombre=nombre,
+                tamano=len(contenido),
+                tipo=parte["tipo"][:100],
+            )
+            adjunto.archivo.save(nombre, ContentFile(contenido), save=True)
+            guardados.append(nombre)
+        except Exception as error:
+            # Se detiene para conservar el orden: lo que falta se baja luego.
+            print("NO SE PUDO DESCARGAR EL ADJUNTO:", parte["nombre"], error)
+            break
+
+    if guardados:
+        Historial.objects.create(
+            comunicacion=comunicacion,
+            accion="Adjuntos descargados",
+            descripcion=", ".join(guardados)[:2000],
+        )
+        print("ADJUNTOS DESCARGADOS:", len(guardados))
+    return len(guardados)
+
+
 def _cuerpo(payload):
     """
     Extrae el contenido texto/plain o text/html del correo.
@@ -356,19 +549,11 @@ def _cuerpo(payload):
     texto_plano = ""
     texto_html = ""
 
-    tiene_adjuntos = False
+    tiene_adjuntos = bool(_partes_adjuntas(payload))
 
     while partes:
 
         parte = partes.pop()
-
-        # --------------------------------------------------
-        # Adjuntos
-        # --------------------------------------------------
-
-        if parte.get("filename"):
-
-            tiene_adjuntos = True
 
         # --------------------------------------------------
         # Subpartes
@@ -553,6 +738,25 @@ def _guardar_mensaje(servicio, resumen, tipo):
         )
     )
 
+    # Los adjuntos se guardan antes de radicar: el paquete .zip del radicado
+    # los necesita.
+    if tiene_adjuntos:
+        try:
+            descargar_adjuntos(servicio, objeto, payload)
+        except Exception as error:
+            print("ERROR DESCARGANDO ADJUNTOS:", error)
+
+    # Análisis de seguridad (phishing / adjuntos maliciosos) antes de radicar
+    # y delegar: un correo peligroso queda en cuarentena.
+    if tipo == "ENTRADA" and not objeto.seguridad_nivel:
+        from .seguridad import analizar_comunicacion
+
+        nivel = analizar_comunicacion(
+            objeto, headers, payload,
+            nombres_adjuntos=[p["nombre"] for p in _partes_adjuntas(payload)],
+        )
+        print("ANALISIS DE SEGURIDAD:", nivel)
+
     return objeto, creado
 
 
@@ -651,17 +855,43 @@ def _normalizar(texto):
 # BUSCAR REGLA
 # ==========================================================
 
+def _texto_para_reglas(comunicacion):
+    """Asunto + texto visible del correo, normalizado para comparar reglas.
+
+    Se quita el HTML (etiquetas, estilos, enlaces), las direcciones web, el
+    historial citado de las respuestas y la firma: las reglas deben coincidir
+    con lo que escribió el remitente, no con códigos de seguimiento como
+    "saferedirecturl" ni con correos anteriores del hilo (ver texto_correo).
+    """
+    from .texto_correo import texto_propio
+
+    return _normalizar(texto_propio(comunicacion.asunto, comunicacion.mensaje))
+
+
+def _coincide(palabra, contenido, modo="INICIO"):
+    """¿Aparece la palabra (o frase) de la regla en el contenido?
+
+    modo="EXACTA": palabra completa. "soporte" encuentra "soporte", pero no
+        "soportes" ni "soporteweb".
+    modo="INICIO": al inicio de una palabra. "red" encuentra "red" y "redes"
+        (y también "redacción"), pero no "crédito", "required" ni "triggered".
+    """
+    palabra = _normalizar(palabra).strip()
+    if not palabra:
+        return False
+    patron = r"(?<!\w)" + re.escape(palabra)
+    if modo == "EXACTA":
+        patron += r"(?!\w)"
+    return re.search(patron, contenido) is not None
+
+
 def _buscar_filtro_delegacion(comunicacion):
-    contenido = _normalizar(
-        f"{comunicacion.asunto}\n"
-        f"{comunicacion.mensaje}"
-    )
+    contenido = _texto_para_reglas(comunicacion)
 
     filtros = FiltroDelegacion.objects.filter(activo=True).order_by("id")
 
     for filtro in filtros:
-        palabra = _normalizar(filtro.palabra)
-        if palabra and palabra in contenido:
+        if _coincide(filtro.palabra, contenido, filtro.coincidencia):
             return filtro
 
     return None
@@ -670,7 +900,9 @@ def _buscar_filtro_delegacion(comunicacion):
 def _buscar_regla(comunicacion):
     """
     Busca la primera regla activa que aparezca
-    en asunto o cuerpo del mensaje.
+    en asunto o cuerpo del mensaje. Si coinciden
+    varias, gana la de menor número de prioridad
+    (y, a igual prioridad, la más antigua).
 
     Las reglas vienen directamente de la BD.
 
@@ -682,16 +914,13 @@ def _buscar_regla(comunicacion):
         web       -> Responsable 2
     """
 
-    contenido = _normalizar(
-        f"{comunicacion.asunto}\n"
-        f"{comunicacion.mensaje}"
-    )
+    contenido = _texto_para_reglas(comunicacion)
 
     reglas = (
         Regla.objects
         .filter(activa=True)
         .select_related("responsable")
-        .order_by("id")
+        .order_by("prioridad", "id")
     )
 
     for regla in reglas:
@@ -704,28 +933,14 @@ def _buscar_regla(comunicacion):
         if not responsable.activo:
             continue
 
-        palabra = _normalizar(
-            regla.palabra
-        )
-
-        if not palabra:
-            continue
-
         # --------------------------------------------------
-        # La palabra debe aparecer en el contenido.
-        #
-        # Se usa "in" y no igualdad porque:
-        #
-        # red
-        #
-        # también debe encontrar:
-        #
-        # redes
-        # redacción sobre redes
-        # Microsoft y sus redes
+        # La palabra debe aparecer al inicio de una palabra
+        # del contenido: "red" encuentra "red", "redes" o
+        # "Microsoft y sus redes", pero no "crédito",
+        # "required" ni "triggered".
         # --------------------------------------------------
 
-        if palabra in contenido:
+        if _coincide(regla.palabra, contenido, regla.coincidencia):
 
             return regla
 
@@ -738,7 +953,8 @@ def _buscar_regla(comunicacion):
 
 # Acciones de Historial que marcan una delegación hecha a mano. Si existe
 # alguna, la sincronización conserva el responsable elegido por el usuario.
-ACCIONES_DELEGACION_MANUAL = ("Delegacion manual", "Reasignacion manual")
+# "Delegado a responsable" es la asignación que hace Transacción.
+ACCIONES_DELEGACION_MANUAL = ("Delegacion manual", "Reasignacion manual", "Delegado a responsable")
 
 
 def _asignar_radicado(comunicacion):
@@ -775,10 +991,32 @@ def _asignar_radicado(comunicacion):
 
 def _delegar_segun_regla(comunicacion, es_nuevo):
     """Delega automáticamente si una regla aplica (y ningún filtro lo impide)."""
+    if comunicacion.bloqueada_por_seguridad:
+        print("DELEGACIÓN OMITIDA: correo bloqueado por seguridad", comunicacion.seguridad_estado)
+        return
+
     filtro = _buscar_filtro_delegacion(comunicacion)
     if filtro:
         print("DELEGACIÓN OMITIDA POR FILTRO:", filtro.palabra)
+        # Se deja constancia (una sola vez por filtro) para que el
+        # Administrador sepa por qué quedó sin asignar.
+        if comunicacion.filtro_aplicado != filtro.palabra:
+            comunicacion.filtro_aplicado = filtro.palabra
+            comunicacion.save(update_fields=["filtro_aplicado", "fecha_actualizacion"])
+            Historial.objects.create(
+                comunicacion=comunicacion,
+                accion="Delegacion omitida por filtro",
+                descripcion=(
+                    f"El filtro de delegación \"{filtro.palabra}\" coincidió con el correo: "
+                    "no se delegó automáticamente. Puede asignarlo a mano desde la Bandeja."
+                ),
+            )
         return
+
+    if comunicacion.filtro_aplicado:
+        # El filtro ya no aplica (se desactivó o se eliminó).
+        comunicacion.filtro_aplicado = ""
+        comunicacion.save(update_fields=["filtro_aplicado", "fecha_actualizacion"])
 
     regla = _buscar_regla(comunicacion)
     if not regla:
@@ -787,14 +1025,14 @@ def _delegar_segun_regla(comunicacion, es_nuevo):
 
     responsable = regla.responsable
 
-    # Una delegación manual (bandeja de respuesta) tiene prioridad sobre la
-    # regla: se conserva el responsable que el usuario eligió.
-    if comunicacion.responsable_id and Historial.objects.filter(
+    # Una delegación manual (Bandeja o Transacción) tiene prioridad sobre la
+    # regla: se conservan las personas y áreas que eligió el usuario.
+    if comunicacion.tiene_delegacion and Historial.objects.filter(
         comunicacion=comunicacion,
         accion__in=ACCIONES_DELEGACION_MANUAL,
     ).exists():
-        responsable = comunicacion.responsable
-        print("DELEGACION MANUAL VIGENTE, SE CONSERVA:", responsable.nombre)
+        print("DELEGACION MANUAL VIGENTE, SE CONSERVA:", comunicacion.delegado_a_texto())
+        return
 
     print("REGLA:", regla.palabra)
     print("RESPONSABLE:", responsable.id, responsable.nombre, responsable.correo)
@@ -860,10 +1098,14 @@ def _radicar_si_aplica(comunicacion):
     if es_nuevo:
         _asignar_radicado(comunicacion)
 
-    _delegar_segun_regla(comunicacion, es_nuevo)
-
-    print("GENERANDO PDF ENTRADA")
-    generar_pdf(comunicacion)
+    # El PDF (y el paquete .zip con los adjuntos) se suben a Drive antes de
+    # delegar, para que el correo de delegación ya lleve los enlaces. Si la
+    # generación falla, la delegación se hace igual.
+    try:
+        print("GENERANDO PDF ENTRADA")
+        generar_pdf(comunicacion)
+    finally:
+        _delegar_segun_regla(comunicacion, es_nuevo)
 
     return es_nuevo
 
@@ -995,31 +1237,54 @@ def _generar_consecutivo_salida(comunicacion):
 # ==========================================================
 
 _sincronizacion_lock = threading.Lock()
-_NOMBRE_BLOQUEO_MYSQL = "sges_sincronizar_gmail"
+_NOMBRE_BLOQUEO = "sges_sincronizar_gmail"
 
 
 @contextmanager
 def _bloqueo_entre_servidores(espera_segundos=60):
-    """Bloqueo con nombre en MySQL (GET_LOCK) compartido por todos los procesos.
+    """Bloqueo con nombre en la base de datos, compartido por todos los procesos.
 
     Si hay dos servidores corriendo (dos terminales con runserver), cada uno
     tiene su propio hilo de sincronización; sin este bloqueo procesarían el
     mismo correo a la vez (registros y avisos duplicados).
-    En otras bases de datos (p. ej. SQLite en pruebas) no aplica.
+    PostgreSQL usa un bloqueo consultivo (pg_advisory_lock) y MySQL GET_LOCK.
+    En otras bases de datos (p. ej. SQLite) no aplica.
     """
+    if connection.vendor == "postgresql":
+        obtenido = False
+        limite = time.monotonic() + espera_segundos
+        with connection.cursor() as cursor:
+            while True:
+                cursor.execute(
+                    "SELECT pg_try_advisory_lock(hashtext(%s))", [_NOMBRE_BLOQUEO]
+                )
+                obtenido = bool(cursor.fetchone()[0])
+                if obtenido or time.monotonic() >= limite:
+                    break
+                time.sleep(0.5)
+        try:
+            yield obtenido
+        finally:
+            if obtenido:
+                with connection.cursor() as cursor:
+                    cursor.execute(
+                        "SELECT pg_advisory_unlock(hashtext(%s))", [_NOMBRE_BLOQUEO]
+                    )
+        return
+
     if connection.vendor != "mysql":
         yield True
         return
 
     with connection.cursor() as cursor:
-        cursor.execute("SELECT GET_LOCK(%s, %s)", [_NOMBRE_BLOQUEO_MYSQL, espera_segundos])
+        cursor.execute("SELECT GET_LOCK(%s, %s)", [_NOMBRE_BLOQUEO, espera_segundos])
         obtenido = cursor.fetchone()[0] == 1
     try:
         yield obtenido
     finally:
         if obtenido:
             with connection.cursor() as cursor:
-                cursor.execute("SELECT RELEASE_LOCK(%s)", [_NOMBRE_BLOQUEO_MYSQL])
+                cursor.execute("SELECT RELEASE_LOCK(%s)", [_NOMBRE_BLOQUEO])
 
 
 def sincronizar_gmail():
@@ -1155,6 +1420,18 @@ def _sincronizar_gmail():
                 # ----------------------------------------------
 
                 if comunicacion.tipo == "ENTRADA":
+
+                    # Reintenta adjuntos que no se pudieron bajar antes.
+                    if comunicacion.tiene_adjuntos and not comunicacion.paquete_zip:
+                        try:
+                            nuevos = descargar_adjuntos(servicio, comunicacion)
+                            # Los adjuntos que llegan tarde también se revisan.
+                            if nuevos and comunicacion.seguridad_nivel:
+                                from .seguridad import reanalizar_adjuntos
+
+                                reanalizar_adjuntos(comunicacion)
+                        except Exception as error:
+                            print("ERROR DESCARGANDO ADJUNTOS:", error)
 
                     _radicar_si_aplica(
                         comunicacion

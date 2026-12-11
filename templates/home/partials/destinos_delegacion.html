@@ -1,0 +1,56 @@
+{# Selector de destinos de delegación: una o varias personas y/o áreas. #}
+{# Parámetro: prefijo (para ids únicos dentro de la página). #}
+<div class="row g-3 destinos-delegacion" data-prefijo="{{ prefijo }}">
+    <div class="col-md-6">
+        <label class="form-label fw-semibold mb-1">
+            <i class="bi bi-person"></i> Personas
+        </label>
+        <div class="lista-destinos">
+            {% for r in responsables %}
+                <label class="form-check destino-item">
+                    <input class="form-check-input check-destino" type="checkbox"
+                           name="responsable_ids" value="{{ r.id }}" id="{{ prefijo }}Persona{{ r.id }}">
+                    <span class="form-check-label">
+                        {{ r.nombre }}
+                        <small class="text-muted d-block">
+                            {{ r.correo }}{% for a in r.areas.all %} · {{ a.nombre }}{% endfor %}
+                        </small>
+                    </span>
+                </label>
+            {% empty %}
+                <p class="small text-muted mb-0">No hay responsables activos.</p>
+            {% endfor %}
+        </div>
+    </div>
+    <div class="col-md-6">
+        <label class="form-label fw-semibold mb-1">
+            <i class="bi bi-diagram-3"></i> Áreas
+        </label>
+        <div class="lista-destinos">
+            {% for a in areas %}
+                <label class="form-check destino-item">
+                    <input class="form-check-input check-destino" type="checkbox"
+                           name="area_ids" value="{{ a.id }}" id="{{ prefijo }}Area{{ a.id }}">
+                    <span class="form-check-label">
+                        {{ a.nombre }}
+                        <small class="text-muted d-block">
+                            {% with miembros=a.miembros_activos %}
+                                {% if miembros %}{% for m in miembros %}{{ m.nombre }}{% if not forloop.last %}, {% endif %}{% endfor %}
+                                {% else %}<span class="text-danger">Sin miembros</span>{% endif %}
+                            {% endwith %}
+                        </small>
+                    </span>
+                </label>
+            {% empty %}
+                <p class="small text-muted mb-0">
+                    No hay áreas. Créelas en <a href="{% url 'home:reglas' %}">Reglas de delegación</a>.
+                </p>
+            {% endfor %}
+        </div>
+    </div>
+    <div class="col-12">
+        <small class="text-muted">
+            Puede elegir una o varias personas, una o varias áreas, o ambas. Todos los miembros de un área ven el radicado.
+        </small>
+    </div>
+</div>
